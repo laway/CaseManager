@@ -1,0 +1,95 @@
+# CaseManager
+
+**Test cases and test runs as plain JSON files in your repo - browse, execute and mark them from a terminal TUI, a CLI, or an AI agent over MCP.**
+
+![Node >= 22](https://img.shields.io/badge/Node-%3E%3D22-339933) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
+
+![CaseManager TUI - test runs list](docs/images/tui-runs.png)
+
+## The idea
+
+Test documentation usually lives somewhere else: a wiki nobody updates, a spreadsheet, or a test-management tool with its own login and database. Meanwhile the code it describes changes every day.
+
+CaseManager keeps the whole test record inside the project, as committable JSON next to the code:
+
+- a **test case** is a short list of manual steps, each with an expected result and an optional shell command;
+- a **test run** snapshots a set of cases and records, step by step, what was executed, what output came back, and whether it passed, failed, was blocked, skipped, or reset;
+- because runs snapshot the cases at creation time, editing a case later never rewrites what a past run actually tested. The git history of the JSON files *is* the test evidence history.
+
+The same core powers three front-ends - a full-screen TUI, a scriptable CLI, and an MCP server - so a human, a script in CI, and an AI agent all operate on exactly the same files in exactly the same way. No server, no account, no database to host.
+
+## Features
+
+- **Committable storage** - everything lives in one folder in your repo:
+
+  ```text
+  .casemanager/
+    config.json          project settings (command timeout, output cap, confirm-before-run)
+    cases/<case-id>.json one file per test case (suite and tags are fields)
+    runs/<run-id>.json   one file per run: snapshots + every execution record
+  ```
+
+- **Manual steps with optional commands** - a step is read and judged by a person or agent; if it also carries a command, the command runs only after explicit confirmation and its captured output (truncated, with exit code and duration) is stored as evidence. Commands never auto-mark a step pass or fail.
+- **Derived statuses** - step results are stored; case and run statuses derive from them (any failed -> failed, any blocked -> blocked, all terminal with a pass -> passed, ...), so the summary can never disagree with the details. Marks can be reset back to pending.
+- **Full-screen TUI** - browse test runs and test cases from a top menu (Tab switches), open a run and work down its case list with `p`/`f` pass/fail keys (the cursor advances automatically), run command steps without leaving the terminal, duplicate runs with `d`. It watches the JSON files and reloads live when an agent, another CLI, or an editor changes them.
+
+  ![CaseManager TUI - cases inside a run](docs/images/tui-cases.png)
+
+- **CLI for scripts and CI** - every operation is a command with `--json` output; `execute` exits with code 2 when a step command fails, so pipelines can gate on results without parsing output.
+- **MCP server for agents** - `casemanager-mcp` exposes the same operations as 13 tools (create cases, create runs, execute confirmed commands, record results, summarize). Register it per project and your coding agent can author and execute tests alongside the code it writes.
+- **Multi-project** - install the tool once per machine; each project just gets its own `.casemanager/` folder, discovered automatically from any subdirectory.
+
+  ![CaseManager TUI - case detail with steps, expected results and notes](docs/images/tui-detail.png)
+
+## Use cases
+
+- **Agent-assisted QA while coding** - you ask your agent to implement a feature; it drafts test cases from the change, creates a run, executes the command steps itself, and marks results with notes citing the output. You review the JSON diff like any other code change.
+- **Repeatable release checks** - a run is a checklist snapshot: create one per release candidate, work it down in the TUI, and the completed run file is the release evidence in git.
+- **Manual verification procedures** - steps that cannot be automated (hardware, third-party portals, visual checks) still get a structured record: preconditions, expected results, per-step verdicts, and who marked them.
+- **Scripted smoke tests without a test framework** - cases whose steps are probes (`node -e ...`, a CLI invocation, an HTTP call via your tool of choice) become a lightweight, human-readable suite you can execute from CI.
+- **Teams escaping a test-management tool** - if your cases fit on a page each, they probably belong in the repo. Plain JSON diffs review better than tickets, and there is nothing to migrate or sync.
+
+## Quick start
+
+Requires Node >= 22. Install once per machine from npm - no clone needed:
+
+```powershell
+npm install -g @alexlaway/casemanager
+```
+
+This puts `casemanager` and `casemanager-mcp` on your PATH. Prefer a global install if an agent will use the MCP server (it launches `casemanager-mcp` by name; see the [tutorial](tutorial.md)). For a quick one-off, skip installing and run it on demand instead:
+
+```powershell
+npx @alexlaway/casemanager --help
+```
+
+Then in any project you want to test (replace `casemanager` with `npx @alexlaway/casemanager` if you opted for the no-install form):
+
+```powershell
+cd D:\path\to\your-project
+casemanager init
+casemanager case create --title "Login works" --suite auth --tag smoke --step "Open the login page" --step "Submit valid credentials"
+casemanager run create --title "First run"
+casemanager tui
+```
+
+Commit `.casemanager/` and your test evidence travels with the code.
+
+## Documentation
+
+- **[Tutorial](tutorial.md)** - step-by-step: setting CaseManager up in a project (including MCP registration for your agent), then the everyday loop of authoring cases, creating runs, executing, and marking results.
+- **[Verification](docs/verification.md)** - how this release was tested.
+
+## Development
+
+```powershell
+npm install
+npm run build   # tsc -> dist/ (the two bins)
+npm test        # core, CLI, MCP-over-stdio, driven TUI and end-to-end suites
+```
+
+Layout: `src/core/` holds all domain logic (schemas, JSON store, facade, command runner); `src/cli/`, `src/mcp/`, and `src/tui/` are thin surfaces over it.
+
+## License
+
+MIT - see [LICENSE](LICENSE).

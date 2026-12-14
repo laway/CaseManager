@@ -1,0 +1,225 @@
+# Set up CaseManager in a project, then use it
+
+Worked example below uses `D:\_Work\MyProject` - replace it with your real project folder. Commands are PowerShell.
+
+## Part 1 - Setup (once per machine, once per project)
+
+### Step 1. Install the tool on this machine (skip if already done)
+
+From npm (recommended - puts `casemanager` and `casemanager-mcp` on your PATH):
+
+```powershell
+npm install -g @alexlaway/casemanager
+casemanager --version
+```
+
+Expected: prints `0.1.0`. Requires Node >= 22 (`node --version` to check). No-install alternative: run commands on demand with `npx @alexlaway/casemanager <command>` instead of `casemanager` below - but prefer the global install if an agent will use the MCP server (Step 7).
+
+Developing the tool itself instead? Clone the repo and use `npm install && npm run build && npm link` - same commands afterwards.
+
+### Step 2. Go to the target project
+
+```powershell
+cd D:\_Work\MyProject
+```
+
+### Step 3. Initialize CaseManager data in the project
+
+```powershell
+casemanager init
+```
+
+Expected output:
+
+```text
+Initialized D:\_Work\MyProject\.casemanager
+Sample case: sample-verify-the-workspace-is-reachable (...)
+Warning: step command output is stored in these JSON files - never run a step that prints secrets.
+```
+
+This creates:
+
+```text
+MyProject/
+  .casemanager/
+    config.json          <- tool settings for this project
+    cases/
+      sample-verify-the-workspace-is-reachable.json
+    runs/                <- empty for now
+```
+
+### Step 4. (Optional) Adjust project settings
+
+Open `.casemanager\config.json` and change only if needed - defaults are fine:
+
+```json
+{
+  "schemaVersion": 1,
+  "confirmCommands": true,
+  "commandTimeoutMs": 120000,
+  "maxOutputChars": 8000
+}
+```
+
+`confirmCommands: false` stops the CLI/TUI asking before each command (MCP still requires explicit confirmation).
+
+### Step 5. Verify the setup
+
+```powershell
+casemanager summary
+casemanager case list
+```
+
+Expected: project path printed, `Cases: 1 (sample: 1)`, `Runs: 0`. If a command says no `.casemanager/config.json` found, you are in the wrong folder or `init` did not run here - go back to Step 2/3. From any subfolder of the project the tool finds `.casemanager/` by walking up automatically.
+
+### Step 6. Commit the setup to git
+
+```powershell
+git add .casemanager
+git commit -m "Add CaseManager test cases"
+```
+
+From now on cases and runs are ordinary committed JSON files. Nothing else needs installing inside the project.
+
+### Step 7. (Optional, for AI agents) Register the MCP server for this project
+
+Only needed if you want an MCP-capable agent to operate this project. The `--project` path must be absolute and point at this project.
+
+Generic client config:
+
+```json
+{
+  "mcpServers": {
+    "casemanager": {
+      "command": "casemanager-mcp",
+      "args": ["--project", "D:\\_Work\\MyProject"]
+    }
+  }
+}
+```
+
+OpenCode (`opencode.json` in the project root, current `mcp.servers` format):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "casemanager": {
+        "type": "local",
+        "command": ["cmd", "/c", "casemanager-mcp", "--project", "D:\\_Work\\MyProject"],
+        "enabled": true
+      }
+    }
+  }
+}
+```
+
+The `cmd /c` wrapper is needed on Windows because the globally installed `casemanager-mcp` is a `.cmd` shim; on macOS/Linux use `["casemanager-mcp", "--project", "..."]` directly. (The older flat `"mcp": { "casemanager": ... }` form is deprecated in OpenCode v2 - use the nested `servers` form above.)
+
+Verify in your MCP client: the `casemanager` server connects and lists 13 tools (`list_cases`, `create_run`, `run_step_command`, ...). From a terminal, `opencode mcp list` should show `casemanager connected`. If the agent reports an empty project, its `--project` path is wrong.
+
+**Setup is done.** The rest is the everyday loop.
+
+## Part 2 - Everyday use
+
+### Step 8. Write your first real test case
+
+Quick manual-only version from flags:
+
+```powershell
+casemanager case create --title "Login works" --suite auth --tag smoke --step "Open the login page" --step "Submit valid credentials"
+```
+
+Expected: `Created case login-works - Login works` - note the id, you will reuse it. `--step`/`--tag` repeat as needed. Flags cannot set expected results or commands, so for a case with a runnable command step use a JSON file:
+
+```powershell
+# probe-case.json in the project folder
+{
+  "title": "Health endpoint responds",
+  "suite": "smoke",
+  "steps": [
+    { "action": "Run the health probe", "expected": "prints probe-ok", "command": "node -e \"console.log('probe-ok')\"" }
+  ]
+}
+```
+
+```powershell
+casemanager case create --file .\probe-case.json
+```
+
+Check what you have with `casemanager case list` and `casemanager case show <case-id>`. Edit later with `casemanager case update <id> --file edited.json`; remove with `casemanager case delete <id> --yes`.
+
+### Step 9. Create a run
+
+A run snapshots the selected cases (title, steps, commands) as they are right now - later case edits never rewrite a past run.
+
+```powershell
+casemanager run create --title "First run"
+```
+
+Or select a subset: `--suite auth`, `--tag smoke`, or `--case login-works health-endpoint-responds`. Copy the returned run id (e.g. `2026-12-14t103000-x7k2`).
+
+### Step 10. Execute the run - command steps
+
+For each step that has a `command`:
+
+```powershell
+casemanager execute <runId> health-endpoint-responds s1
+```
+
+It prints the exact command and asks `Run it? [y/N]` - answer `y`. You get the captured output plus `exit=...duration=...ms`, stored in the run file. The exit code does **not** mark the step - you compare output against the step's `expected`, then mark (combine both in one call):
+
+```powershell
+casemanager execute <runId> health-endpoint-responds s1 --yes --mark passed
+casemanager execute <runId> sample-verify-the-workspace-is-reachable s2 --mark passed
+```
+
+(`--yes` skips the prompt. A non-zero command exit makes `execute` exit with code 2 - that is the command failing, not the tool breaking.)
+
+### Step 11. Execute the run - manual steps
+
+For steps without a command, mark the result directly. Statuses: `passed`, `failed`, `blocked`, `skipped`.
+
+```powershell
+casemanager mark <runId> login-works s1 --status passed --note "Login page loaded"
+casemanager mark <runId> login-works s2 --status passed
+casemanager mark <runId> sample-verify-the-workspace-is-reachable s1 --status passed
+```
+
+Omitting the step id marks the whole case (all steps) at once. Made a mark by mistake? `--status pending` resets that step (or the whole case, without a step id) back to unmarked. When every case in the run is terminal, the run completes automatically - otherwise close it manually with `casemanager run finish <runId>`.
+
+### Step 12. Check the result
+
+```powershell
+casemanager run show <runId>
+casemanager summary
+```
+
+Expected: `[PASS]` tags per case and `Status: completed` with matching counts. Add `--json` to either command when a script or agent needs the data.
+
+### Step 13. (Alternative) Drive the same loop in the TUI
+
+```powershell
+casemanager tui
+```
+
+The TUI is a full-screen app: a top menu switches between **Test Runs** and **Test Cases** (press Tab on a list screen), and the bottom bar always shows the keys for the screen you are on. In Test Cases, Enter views a case definition read-only, `/` filters, and Tab takes you back to Test Runs. In Test Runs: Enter on a run -> Enter on a case -> `r` then `y` runs a command step -> Esc back -> `p`/`f`/`b`/`s` marks the selected step (`f`/`b` ask for a note), `P`/`F` marks the whole case. Inside a run's case list, `p`/`f` pass/fail the highlighted case directly without opening it, and `u` resets it back to pending (in case detail, `u` resets the selected step and `U` the whole case). After any pass/fail mark the cursor advances to the next step or case, so you can work straight down the list. `n` starts a new run, `d` on the runs list duplicates the highlighted run, `?` shows help, `q` quits. Every keypress writes straight to the same JSON files, so CLI, TUI and agent always see one dataset. The TUI also watches those files: changes made by an agent, another CLI, or an editor while it is open are reloaded automatically.
+
+### Step 14. Commit the results
+
+```powershell
+git add .casemanager
+git commit -m "Run: first run results"
+```
+
+One rule to keep in mind: one writer at a time per run - don't leave the TUI open on a run while an agent marks the same run.
+
+## The loop from now on
+
+1. Add or edit cases as the software changes (`case create` / editor on JSON, commit).
+2. `run create` when you want a test pass recorded.
+3. Execute: `execute` for command steps, `mark` for manual steps - or the TUI, or ask the agent via MCP.
+4. `run show` / `summary` to see the outcome, commit `.casemanager/`.
+
+For a safe dry run of all of the above, point any command at the bundled demo instead of your project: `casemanager --project examples/demo-project tui` (run from the repo root, or use the absolute path to it).
