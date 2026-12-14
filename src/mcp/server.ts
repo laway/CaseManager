@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+import { McpServer } from '@modelcontextprotocol/server';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import * as z from 'zod/v4';
+import { CaseManager, deriveCaseStatus, summarizeRun } from '../core/manager.js';
+import type { TestRun } from '../core/types.js';
+
+function textResult(data: unknown) {
+  return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
+}
+
+const stepInputSchema = z.object({
+  id: z.string().min(1).optional().describe('Stable step id within the case (assigned s1, s2, ... when omitted)'),
+  action: z.string().min(1).describe('What the tester does at this step'),
+  expected: z.string().optional().describe('Expected result, read by a human or agent'),
+  command: z.string().min(1).optional().describe('Optional shell command; runs only after explicit confirmation and its captured output is stored as evidence'),
+});
+
+const statusSchema = z
+  .enum(['passed', 'failed', 'blocked', 'skipped', 'pending'])
+  .describe('Step/case result. pending resets the step/case back to unmarked. Exit codes never set this automatically');
+
+function detailedRun(run: TestRun) {
+  return {
+    ...run,
+    summary: summarizeRun(run),
+    cases: run.cases.map((snap) => ({
+      ...snap,
+      derivedStatus: deriveCaseStatus(snap.steps, run.executions[snap.caseId]),
+      execution: run.executions[snap.caseId] ?? null,
+    })),
+  };
+}
+
+export function createMcpServer(manager: CaseManager): McpServer {
+  const server = new McpServer({ name: 'casemanager', version: '0.1.0' });
+  const scope = `All tools operate on the single CaseManager project at ${manager.projectRoot} (its .casemanager folder).`;
+
+  server.registerTool('get_project_summary', { description: `${scope} Return project totals: case counts by suite, run count and the last run summary.` }, async () =>
+    textResult(manager.getSummary()),
+  );
+
+  server.registerTool(
+    'list_cases',
+    {
+      description: `${scope} List test case definitions, optionally filtered by suite, tag or free-text search.`,
+      inputSchema: z.object({
+        suite: z.string().optional(),
+        tag: z.string().optional(),
+        search: z.string().optional(),
+      }),
+    },
+    async ({ suite, tag, search }) => textResult(manager.listCases({ suite, tag, search })),
+  );
+
+  server.registerTool(
+    'get_case',
+    { description: `${scope} Read one full test case definition by id.`, inputSchema: z.object({ id: z.string().min(1) }) },
+    async ({ id }) => textResult(manager.getCase(id)),
+  );
+
+  server.registerTool(
+    'create_case',
+    {
+      description: `${scope} Create a test case. The id is slugified from the title (suffixed on collision) unless supplied.`,
+      inputSchema: z.object({
+        id: z.string().min(1).optional(),
+        title: z.string().min(1),
+        suite: z.string().min(1).optional(),
+        tags: z.array(z.string()).optional(),
+        preconditions: z.string().optional(),
+        steps: z.array(stepInputSchema).min(1),
+      }),
+    },
+    async (args) => textResult(manager.createCase(args)),
+  );
+
+  server.registerTool(
+    'update_case',
+    {
+      description: `${scope} Replace a test case definition in full (id and createdAt are preserved; runs keep their own snapshots).`,
+      inputSchema: z.object({
+        id: z.string().min(1),
+        title: z.string().min(1),
+        suite: z.string().min(1).optional(),
+        tags: z.array(z.string()).optional(),
+        preconditions: z.string().optional(),
+        steps: z.array(stepInputSchema).min(1),
+      }),
+    },
+    async ({ id, ...rest }) => textResult(manager.updateCase(id, rest)),
+  );
+
+  server.registerTool(
+    'delete_case',
+    {
+      description: `${scope} Delete a test case definition file. Existing runs keep their snapshots. Requires confirm: true - without it, returns a preview and deletes nothing.`,
+      inputSchema: z.object({ id: z.string().min(1), confirm: z.boolean().describe('Must be true to actually delete') }),
+    },
+    async ({ id, confirm }) => {
+      manager.getCase(id);
+      if (!confirm) return textResult({ requiresConfirmation: true, id, action: 'delete_case' });
+      manager.deleteCase(id);
+      return textResult({ deleted: id });
+    },
+  );
+
+  server.registerTool(
+    'create_run',
+    {
+      description: `${scope} Create a test run from explicit caseIds, or from suite/tags filters, or all cases by default. Steps are snapshotted into the run.`,
+      inputSchema: z.object({
+        title: z.string().optional(),
+        caseIds: z.array(z.string()).optional(),
+        suite: z.string().optional(),
+        tags: z.array(z.string()).optional(),
+      }),
+    },
+    async (args) => textResult(manager.createRun(args)),
+  );
+
+  server.registerTool(
+    'list_runs',
+    { description: `${scope} List run summaries, newest first.`, inputSchema: z.object({ limit: z.number().int().positive().optional() }) },
+    async ({ limit }) => textResult(manager.listRuns(limit).map(summarizeRun)),
+  );
+
+  server.registerTool(
+    'get_run',
+    {
+      description: `${scope} Read a run: with caseId, just that case's snapshot, derived status and execution record; without, the full run with per-case derived statuses and summary counts.`,
+      inputSchema: z.object({ runId: z.string().min(1), caseId: z.string().optional() }),
+    },
+    async ({ runId, caseId }) => {
+      const run = manager.getRun(runId);
+      if (!caseId) return textResult(detailedRun(run));
+      const snap = run.cases.find((c) => c.caseId === caseId);
+      if (!snap) throw new Error(`Case "${caseId}" is not part of run "${run.id}"`);
+      return textResult({
+        ...snap,
+        derivedStatus: deriveCaseStatus(snap.steps, run.executions[caseId]),
+        execution: run.executions[caseId] ?? null,
+      });
+    },
+  );
+
+  server.registerTool(
+    'record_step_result',
+    {
+      description: `${scope} Record a result for one step (passed/failed/blocked/skipped, or pending to reset it to unmarked), with an optional note.`,
+      inputSchema: z.object({
+        runId: z.string().min(1),
+        caseId: z.string().min(1),
+        stepId: z.string().min(1),
+        status: statusSchema,
+        note: z.string().optional(),
+        executor: z.string().optional(),
+      }),
+    },
+    async ({ runId, caseId, stepId, status, note, executor }) =>
+      textResult(manager.recordStepResult(runId, caseId, stepId, status, { note, executor })),
+  );
+
+  server.registerTool(
+    'record_case_result',
+    {
+      description: `${scope} Record a result for a whole case: applies the status to every step of the case in the run snapshot (pending resets the case to unmarked).`,
+      inputSchema: z.object({
+        runId: z.string().min(1),
+        caseId: z.string().min(1),
+        status: statusSchema,
+        note: z.string().optional(),
+        executor: z.string().optional(),
+      }),
+    },
+    async ({ runId, caseId, status, note, executor }) => textResult(manager.recordCaseResult(runId, caseId, status, { note, executor })),
+  );
+
+  server.registerTool(
+    'run_step_command',
+    {
+      description: `${scope} Run a step's shell command in the project root and store the captured (truncated) output, exit code and duration on the step execution. The step status is NOT changed automatically. Requires confirm: true - without it, returns the command preview and runs nothing.`,
+      inputSchema: z.object({
+        runId: z.string().min(1),
+        caseId: z.string().min(1),
+        stepId: z.string().min(1),
+        confirm: z.boolean().optional().describe('Must be true to actually run the command'),
+        executor: z.string().optional(),
+      }),
+    },
+    async ({ runId, caseId, stepId, confirm, executor }) => {
+      const outcome = await manager.runStepCommand(runId, caseId, stepId, { confirm: confirm === true, executor });
+      if (outcome.requiresConfirmation) {
+        return textResult({ requiresConfirmation: true, command: outcome.command, caseId, stepId });
+      }
+      return textResult({ requiresConfirmation: false, commandRun: outcome.commandRun, run: detailedRun(outcome.run) });
+    },
+  );
+
+  server.registerTool(
+    'finish_run',
+    {
+      description: `${scope} Mark a run completed (sets finishedAt). Recording a result afterwards reopens it.`,
+      inputSchema: z.object({ runId: z.string().min(1) }),
+    },
+    async ({ runId }) => textResult(manager.finishRun(runId)),
+  );
+
+  return server;
+}
+
+export function startMcpServer(project?: string): void {
+  const manager = CaseManager.open({ project });
+  serveStdio(() => createMcpServer(manager));
+  console.error(`casemanager MCP server listening on stdio for project ${manager.projectRoot}`);
+}
+
+function parseProjectArg(argv: string[]): string | undefined {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === '--project') return argv[i + 1];
+    if (arg.startsWith('--project=')) return arg.slice('--project='.length);
+  }
+  return undefined;
+}
+
+// Compare real paths, not raw URLs: when launched through an `npm link`
+// junction (or a symlinked install), argv[1] keeps the link path while
+// import.meta.url resolves to the real location - a raw URL comparison
+// mismatches and the server would exit immediately without serving.
+function isMainModule(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    const entryPath = realpathSync(resolve(entry));
+    const modulePath = realpathSync(fileURLToPath(import.meta.url));
+    return process.platform === 'win32' ? entryPath.toLowerCase() === modulePath.toLowerCase() : entryPath === modulePath;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) startMcpServer(parseProjectArg(process.argv.slice(2)));
