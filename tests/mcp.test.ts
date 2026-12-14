@@ -1,0 +1,206 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const repoRoot = join(import.meta.dirname, '..');
+const serverJs = join(repoRoot, 'dist', 'mcp', 'server.js');
+const cliJs = join(repoRoot, 'dist', 'cli', 'main.js');
+
+interface JsonRpcResponse {
+  jsonrpc: string;
+  id?: number | string;
+  result?: Record<string, unknown>;
+  error?: { code: number; message: string };
+}
+
+class McpClient {
+  private child: ChildProcess;
+  private pending = new Map<number, { resolve: (r: JsonRpcResponse) => void; reject: (e: Error) => void }>();
+  private nextId = 1;
+
+  constructor(projectDir: string, serverPath: string = serverJs) {
+    this.child = spawn(process.execPath, [serverPath, '--project', projectDir], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const rl = createInterface({ input: this.child.stdout! });
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      let msg: JsonRpcResponse;
+      try {
+        msg = JSON.parse(line) as JsonRpcResponse;
+      } catch {
+        throw new Error(`Non-JSON line on MCP stdout: ${line}`);
+      }
+      if (typeof msg.id === 'number') {
+        const waiter = this.pending.get(msg.id);
+        if (waiter) {
+          this.pending.delete(msg.id);
+          waiter.resolve(msg);
+        }
+      }
+    });
+  }
+
+  request(method: string, params: Record<string, unknown>): Promise<JsonRpcResponse> {
+    const id = this.nextId++;
+    const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params });
+    return new Promise((resolvePromise, reject) => {
+      const timer = setTimeout(() => reject(new Error(`MCP request ${method} timed out`)), 20000);
+      this.pending.set(id, {
+        resolve: (r) => {
+          clearTimeout(timer);
+          resolvePromise(r);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      this.child.stdin!.write(`${payload}\n`);
+    });
+  }
+
+  notify(method: string): void {
+    this.child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method })}\n`);
+  }
+
+  async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    const res = await this.request('tools/call', { name, arguments: args });
+    assert.equal(res.error, undefined, `tools/call ${name} returned a protocol error`);
+    const result = res.result as { content?: Array<{ type: string; text?: string }>; isError?: boolean };
+    const text = result.content?.[0]?.text;
+    assert.equal(typeof text, 'string', `tools/call ${name} must return text content`);
+    if (result.isError) throw new Error(`Tool ${name} error: ${text}`);
+    return JSON.parse(text!) as unknown;
+  }
+
+  close(): void {
+    this.child.stdin!.end();
+    this.child.kill();
+  }
+}
+
+test('MCP server over stdio: initialize, tools/list, and a full case-run-mark loop persisted to disk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-mcp-'));
+  const init = spawn(process.execPath, [cliJs, '--project', dir, 'init'], { encoding: 'utf8' });
+  await new Promise<void>((resolvePromise, reject) => {
+    init.on('exit', (code) => (code === 0 ? resolvePromise() : reject(new Error(`cli init exited ${code}`))));
+  });
+
+  const client = new McpClient(dir);
+  try {
+    const initRes = await client.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'casemanager-test', version: '0' },
+    });
+    assert.ok(initRes.result, 'initialize must return a result');
+    client.notify('notifications/initialized');
+
+    const listRes = await client.request('tools/list', {});
+    const tools = (listRes.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    for (const expected of [
+      'get_project_summary',
+      'list_cases',
+      'get_case',
+      'create_case',
+      'update_case',
+      'delete_case',
+      'create_run',
+      'list_runs',
+      'get_run',
+      'record_step_result',
+      'record_case_result',
+      'run_step_command',
+      'finish_run',
+    ]) {
+      assert.ok(tools.includes(expected), `tools/list must include ${expected}`);
+    }
+
+    const created = (await client.callTool('create_case', {
+      title: 'MCP case',
+      suite: 'mcp',
+      steps: [
+        { action: 'Manual ping check' },
+        { action: 'Run the ping command', expected: 'prints mcp-ran', command: `node -e "console.log('mcp-ran')"` },
+      ],
+    })) as { id: string };
+    assert.equal(created.id, 'mcp-case');
+
+    const listed = (await client.callTool('list_cases', { suite: 'mcp' })) as Array<{ id: string }>;
+    assert.deepEqual(listed.map((c) => c.id), ['mcp-case']);
+
+    const run = (await client.callTool('create_run', { title: 'MCP run', caseIds: ['mcp-case'] })) as { id: string; status: string };
+    assert.equal(run.status, 'pending');
+
+    const preview = (await client.callTool('run_step_command', { runId: run.id, caseId: 'mcp-case', stepId: 's2' })) as {
+      requiresConfirmation: boolean;
+      command: string;
+    };
+    assert.equal(preview.requiresConfirmation, true);
+    assert.match(preview.command, /mcp-ran/);
+
+    const ran = (await client.callTool('run_step_command', { runId: run.id, caseId: 'mcp-case', stepId: 's2', confirm: true })) as {
+      requiresConfirmation: boolean;
+      commandRun: { exitCode: number; output: string };
+    };
+    assert.equal(ran.requiresConfirmation, false);
+    assert.equal(ran.commandRun.exitCode, 0);
+    assert.match(ran.commandRun.output, /mcp-ran/);
+
+    const afterMark = (await client.callTool('record_case_result', {
+      runId: run.id,
+      caseId: 'mcp-case',
+      status: 'passed',
+      executor: 'mcp-test',
+    })) as { status: string };
+    assert.equal(afterMark.status, 'completed');
+
+    const runFile = join(dir, '.casemanager', 'runs', `${run.id}.json`);
+    assert.ok(existsSync(runFile));
+    const onDisk = JSON.parse(readFileSync(runFile, 'utf8')) as {
+      status: string;
+      executions: Record<string, { steps: Record<string, { status: string; commandRun?: { output: string } }> }>;
+    };
+    assert.equal(onDisk.status, 'completed');
+    assert.equal(onDisk.executions['mcp-case']!.steps['s1']!.status, 'passed');
+    assert.equal(onDisk.executions['mcp-case']!.steps['s2']!.status, 'passed');
+    assert.match(onDisk.executions['mcp-case']!.steps['s2']!.commandRun!.output, /mcp-ran/);
+
+    const summary = (await client.callTool('get_project_summary', {})) as { totalCases: number };
+    assert.ok(summary.totalCases >= 2);
+  } finally {
+    client.close();
+  }
+});
+
+test('MCP server starts when launched through a junction/symlink path (npm link regression)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-mcp-link-'));
+  const init = spawn(process.execPath, [cliJs, '--project', dir, 'init'], { encoding: 'utf8' });
+  await new Promise<void>((resolvePromise, reject) => {
+    init.on('exit', (code) => (code === 0 ? resolvePromise() : reject(new Error(`cli init exited ${code}`))));
+  });
+
+  // Simulate `npm link`: the entry point is reached through a directory
+  // junction whose realpath differs from argv[1]. The server must still
+  // recognise itself as the main module instead of exiting immediately.
+  const linkPath = join(dir, 'mcp-link');
+  symlinkSync(join(repoRoot, 'dist', 'mcp'), linkPath, 'junction');
+  const client = new McpClient(dir, join(linkPath, 'server.js'));
+  try {
+    const initRes = await client.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'casemanager-test', version: '0' },
+    });
+    assert.ok(initRes.result, 'initialize must answer when launched via junction path');
+    client.notify('notifications/initialized');
+    const listRes = await client.request('tools/list', {});
+    const tools = (listRes.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    assert.ok(tools.includes('list_cases'));
+  } finally {
+    client.close();
+  }
+});

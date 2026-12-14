@@ -1,0 +1,205 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CaseManager, deriveCaseStatus, summarizeRun } from '../src/core/manager.ts';
+import type { CaseExecution } from '../src/core/types.ts';
+
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-runs-'));
+  const { manager } = CaseManager.initProject(dir);
+  const c1 = manager.createCase({
+    title: 'Alpha case',
+    suite: 'auth',
+    steps: [
+      { action: 'Step one', expected: 'ok' },
+      { action: 'Step two', command: `node -e "console.log('ran alpha')"` },
+    ],
+  });
+  const c2 = manager.createCase({
+    title: 'Beta case',
+    suite: 'billing',
+    steps: [{ action: 'Only step' }],
+  });
+  return { dir, manager, c1, c2 };
+}
+
+function execution(steps: Record<string, string>): CaseExecution {
+  const out: CaseExecution = { note: '', executor: '', steps: {} };
+  for (const [id, status] of Object.entries(steps)) {
+    out.steps[id] = { status: status as CaseExecution['steps'][string]['status'], note: '' };
+  }
+  return out;
+}
+
+test('deriveCaseStatus implements the documented table', () => {
+  const steps = [{ id: 's1' }, { id: 's2' }];
+  assert.equal(deriveCaseStatus(steps, undefined), 'pending');
+  assert.equal(deriveCaseStatus(steps, execution({ s1: 'passed' })), 'pending');
+  assert.equal(deriveCaseStatus(steps, execution({ s1: 'passed', s2: 'passed' })), 'passed');
+  assert.equal(deriveCaseStatus(steps, execution({ s1: 'passed', s2: 'skipped' })), 'passed');
+  assert.equal(deriveCaseStatus(steps, execution({ s1: 'skipped', s2: 'skipped' })), 'skipped');
+  assert.equal(deriveCaseStatus(steps, execution({ s1: 'blocked', s2: 'passed' })), 'blocked');
+  assert.equal(deriveCaseStatus(steps, execution({ s1: 'failed', s2: 'blocked' })), 'failed');
+  assert.equal(deriveCaseStatus(steps, execution({ s2: 'failed' })), 'failed');
+});
+
+test('createRun snapshots cases; later case edits and deletes do not rewrite the run', () => {
+  const { manager, c1, c2 } = setup();
+  const run = manager.createRun({ title: 'Snapshot check', caseIds: [c1.id, c2.id] });
+  assert.equal(run.status, 'pending');
+  assert.equal(run.cases.length, 2);
+  assert.equal(run.cases[0]!.titleSnapshot, 'Alpha case');
+
+  manager.updateCase(c1.id, { title: 'Alpha case RENAMED', steps: [{ action: 'Totally different' }] });
+  manager.deleteCase(c2.id);
+
+  const reloaded = manager.getRun(run.id);
+  assert.equal(reloaded.cases[0]!.titleSnapshot, 'Alpha case');
+  assert.equal(reloaded.cases[0]!.steps.length, 2);
+  assert.equal(reloaded.cases[1]!.caseId, c2.id);
+});
+
+test('createRun filters by suite/tags and rejects missing or empty selections', () => {
+  const { manager, c1 } = setup();
+  const bySuite = manager.createRun({ suite: 'auth' });
+  assert.deepEqual(bySuite.cases.map((c) => c.caseId), [c1.id]);
+  assert.throws(() => manager.createRun({ suite: 'nope' }), /No test cases selected/);
+  assert.throws(() => manager.createRun({ caseIds: ['missing-case'] }), /not found/);
+});
+
+test('recordStepResult and recordCaseResult drive derived case and run statuses', () => {
+  const { manager, c1, c2 } = setup();
+  const run = manager.createRun({ caseIds: [c1.id, c2.id] });
+
+  let updated = manager.recordStepResult(run.id, c1.id, 's1', 'passed', { note: 'fine', executor: 'tester' });
+  assert.equal(updated.status, 'in-progress');
+  assert.equal(deriveCaseStatus(updated.cases[0]!.steps, updated.executions[c1.id]), 'pending');
+
+  updated = manager.recordStepResult(run.id, c1.id, 's2', 'failed', { note: 'bad output' });
+  assert.equal(deriveCaseStatus(updated.cases[0]!.steps, updated.executions[c1.id]), 'failed');
+  assert.equal(updated.executions[c1.id]!.executor, 'tester');
+
+  updated = manager.recordCaseResult(run.id, c2.id, 'skipped', { note: 'not applicable' });
+  assert.equal(updated.status, 'completed');
+  assert.ok(updated.finishedAt);
+  const summary = summarizeRun(updated);
+  assert.deepEqual(summary.counts, { pending: 0, passed: 0, failed: 1, blocked: 0, skipped: 1 });
+
+  const onDisk = JSON.parse(readFileSync(join(manager.projectRoot, '.casemanager', 'runs', `${run.id}.json`), 'utf8')) as typeof updated;
+  assert.deepEqual(onDisk, updated);
+});
+
+test('unknown step or case in a run is rejected', () => {
+  const { manager, c1 } = setup();
+  const run = manager.createRun({ caseIds: [c1.id] });
+  assert.throws(() => manager.recordStepResult(run.id, c1.id, 's99', 'passed'), /does not exist/);
+  assert.throws(() => manager.recordStepResult(run.id, 'other-case', 's1', 'passed'), /not part of run/);
+});
+
+test('finishRun completes a run with pending cases; a later record reopens it', () => {
+  const { manager, c1 } = setup();
+  const run = manager.createRun({ caseIds: [c1.id] });
+  const finished = manager.finishRun(run.id);
+  assert.equal(finished.status, 'completed');
+  const reopened = manager.recordStepResult(run.id, c1.id, 's1', 'passed');
+  assert.equal(reopened.status, 'in-progress');
+  assert.equal(reopened.finishedAt, null);
+});
+
+test('runStepCommand without confirm returns a preview and spawns nothing', async () => {
+  const { dir, manager } = setup();
+  const marker = join(dir, 'marker.txt');
+  const c = manager.createCase({
+    title: 'Marker case',
+    steps: [{ action: 'Write marker', command: `node -e "require('fs').writeFileSync('marker.txt','x')"` }],
+  });
+  const run = manager.createRun({ caseIds: [c.id] });
+
+  const preview = await manager.runStepCommand(run.id, c.id, 's1', { confirm: false });
+  assert.equal(preview.requiresConfirmation, true);
+  assert.ok(!existsSync(marker), 'marker file must not be created without confirmation');
+
+  const done = await manager.runStepCommand(run.id, c.id, 's1', { confirm: true, executor: 'tester' });
+  assert.equal(done.requiresConfirmation, false);
+  if (!done.requiresConfirmation) {
+    assert.equal(done.commandRun.exitCode, 0);
+    assert.equal(done.commandRun.confirmed, true);
+  }
+  assert.ok(existsSync(marker), 'marker file must exist after a confirmed run');
+
+  const reloaded = manager.getRun(run.id);
+  assert.ok(reloaded.executions[c.id]!.steps['s1']!.commandRun);
+  // Running a command does not auto-mark the step.
+  assert.equal(reloaded.executions[c.id]!.steps['s1']!.status, 'pending');
+});
+
+test('runStepCommand rejects steps without a command', async () => {
+  const { manager, c2 } = setup();
+  const run = manager.createRun({ caseIds: [c2.id] });
+  await assert.rejects(() => manager.runStepCommand(run.id, c2.id, 's1', { confirm: true }), /has no command/);
+});
+
+test('getSummary aggregates cases, suites and the last run', () => {
+  const { manager, c1, c2 } = setup();
+  const run = manager.createRun({ caseIds: [c1.id, c2.id] });
+  manager.recordCaseResult(run.id, c1.id, 'passed');
+  const summary = manager.getSummary();
+  assert.ok(summary.totalCases >= 3);
+  assert.equal(summary.suites['auth'], 1);
+  assert.equal(summary.totalRuns, 1);
+  assert.equal(summary.lastRun!.runId, run.id);
+  assert.equal(summary.lastRun!.counts.passed, 1);
+  assert.equal(summary.lastRun!.status, 'in-progress');
+});
+
+test('duplicateRun copies the stored snapshots as a fresh pending run with no executions', () => {
+  const { manager, c1, c2 } = setup();
+  const run = manager.createRun({ title: 'Original', caseIds: [c1.id, c2.id] });
+  manager.recordStepResult(run.id, c1.id, 's1', 'passed');
+
+  // The source snapshot must survive later case edits and deletes.
+  manager.updateCase(c1.id, { title: 'Alpha case RENAMED', steps: [{ action: 'Totally different' }] });
+  manager.deleteCase(c2.id);
+
+  const copy = manager.duplicateRun(run.id);
+  assert.notEqual(copy.id, run.id);
+  assert.equal(copy.title, 'Original (copy)');
+  assert.equal(copy.status, 'pending');
+  assert.equal(copy.finishedAt, null);
+  assert.deepEqual(copy.executions, {});
+  assert.deepEqual(copy.cases, manager.getRun(run.id).cases);
+  assert.equal(copy.cases[0]!.titleSnapshot, 'Alpha case');
+  assert.equal(copy.cases[1]!.caseId, c2.id);
+
+  const named = manager.duplicateRun(run.id, { title: 'Custom copy title' });
+  assert.equal(named.title, 'Custom copy title');
+
+  assert.throws(() => manager.duplicateRun('missing-run'), /not found/);
+});
+
+test('pending resets a step or a whole case back to unmarked', () => {
+  const { manager, c1 } = setup();
+  const run = manager.createRun({ title: 'Reset check', caseIds: [c1.id] });
+
+  manager.recordCaseResult(run.id, c1.id, 'failed', { note: 'case note', executor: 'tester' });
+
+  // Step reset: only that step goes; case note/executor stay, other step stays failed.
+  let updated = manager.recordStepResult(run.id, c1.id, 's1', 'pending');
+  assert.equal(updated.executions[c1.id]?.steps['s1'], undefined);
+  assert.equal(updated.executions[c1.id]?.steps['s2']?.status, 'failed');
+  assert.equal(updated.executions[c1.id]?.note, 'case note');
+  // s2 is still failed, and failed dominates derivation - so the case (and the
+  // single-case run) stay failed/completed until s2 is reset too.
+  assert.equal(updated.status, 'completed');
+
+  // Case reset: the whole execution record goes, and the run reopens to pending.
+  updated = manager.recordCaseResult(run.id, c1.id, 'pending');
+  assert.equal(updated.executions[c1.id], undefined);
+  assert.equal(updated.status, 'pending');
+  assert.equal(updated.finishedAt, null);
+  assert.equal(summarizeRun(updated).counts.pending, 1);
+
+  assert.throws(() => manager.recordStepResult(run.id, c1.id, 's99', 'pending'), /does not exist/);
+});

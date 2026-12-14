@@ -1,0 +1,218 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import React from 'react';
+import { render } from 'ink';
+import { App, startTui } from '../src/tui/app.tsx';
+import { CaseManager } from '../src/core/manager.ts';
+
+function stripAnsi(text: string): string {
+  return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b\][^\x07]*\x07/g, '');
+}
+
+test('TUI over fake streams: browse runs/cases, open detail, run a command step, mark results, quit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-tui-test-'));
+  const { manager } = CaseManager.initProject(dir);
+  const c = manager.createCase({
+    title: 'TUI smoke case',
+    steps: [
+      { action: 'Look at the thing', expected: 'works' },
+      { action: 'Echo', expected: 'prints tui-ran', command: `node -e "console.log('tui-ran')"` },
+    ],
+  });
+  const run = manager.createRun({ caseIds: [c.id] });
+  const runsDir = join(dir, '.casemanager', 'runs');
+  let runFile = join(runsDir, `${run.id}.json`);
+  type RunOnDisk = typeof run;
+  const readRun = (): RunOnDisk => JSON.parse(readFileSync(runFile, 'utf8')) as RunOnDisk;
+  const findCopyRunFile = (): string | null => {
+    try {
+      for (const file of readdirSync(runsDir)) {
+        if (!file.endsWith('.json')) continue;
+        const parsed = JSON.parse(readFileSync(join(runsDir, file), 'utf8')) as { title?: string };
+        if (parsed.title?.includes('(copy)')) return join(runsDir, file);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const stdout = new PassThrough() as PassThrough & { columns: number; rows: number; isTTY: boolean };
+  stdout.columns = 110;
+  stdout.rows = 35;
+  stdout.isTTY = true;
+  let captured = '';
+  stdout.on('data', (chunk: Buffer) => {
+    captured += chunk.toString();
+  });
+
+  const stdin = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: (mode: boolean) => unknown; setEncoding: (enc: string) => unknown };
+  stdin.isTTY = true;
+  stdin.setRawMode = () => stdin;
+  stdin.setEncoding = () => stdin;
+
+  async function waitUntil(check: () => boolean, description: string): Promise<void> {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      if (check()) return;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`Timed out waiting for: ${description}. Last frame:\n${stripAnsi(captured).split('\n').slice(-15).join('\n')}`);
+  }
+
+  // Ink output is an append-only diff stream; waits must look only at output
+  // produced after the action under test, never at the whole capture.
+  async function sendAndWait(input: string, needle: string, description: string): Promise<void> {
+    const mark = captured.length;
+    stdin.write(input);
+    await waitUntil(() => stripAnsi(captured.slice(mark)).includes(needle), description);
+  }
+
+  const instance = render(React.createElement(App, { manager }), {
+    stdout: stdout as never,
+    stdin: stdin as never,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+
+  let failure: unknown = null;
+  try {
+    await waitUntil(
+      () =>
+        stripAnsi(captured).includes('[Test Runs]') &&
+        stripAnsi(captured).includes('Test Cases') &&
+        stripAnsi(captured).includes('Test Runs (newest first) - casemanager-tui-test-'),
+      'top menu with Test Runs active and project name in the runs heading',
+    );
+    // Tab switches to the global Test Cases list; Enter views the selected
+    // case definition (the sample case sorts first in this temp project).
+    await sendAndWait('\t', '[Test Cases]', 'cases tab active');
+    await sendAndWait('\r', 'Node.js is on PATH', 'global case definition view');
+    await sendAndWait('\x1b', 'tui-smoke-case', 'back to global cases list');
+    // Tab again returns to Test Runs; Enter opens the run, Enter its case.
+    await sendAndWait('\t', '[Test Runs]', 'runs tab active again');
+    // `d` duplicates the highlighted run; the copy becomes highlighted and
+    // is the run the rest of this flow opens and marks.
+    await sendAndWait('d', '(copy)', 'duplicated run listed');
+    await waitUntil(
+      () => {
+        const copyFile = findCopyRunFile();
+        if (copyFile) {
+          runFile = copyFile;
+          return true;
+        }
+        return false;
+      },
+      'copy run file on disk',
+    );
+    await sendAndWait('\r', '(of 1)', 'run cases screen');
+
+    // Pass/fail right from the case list: p passes the whole case, f fails it with a note.
+    await sendAndWait('p', '[PASS] tui-smoke-case', 'case passed from list');
+    await waitUntil(() => readRun().executions[c.id]?.steps['s1']?.status === 'passed', 'list pass persisted');
+    await sendAndWait('f', 'Note for failed on whole case:', 'fail note prompt from list');
+    // Wait for the typed note to render before sending Enter - writing both in
+    // one tick would coalesce into a single input chunk upstream of Ink.
+    await sendAndWait('list fail', '> list fail', 'note text entered');
+    await sendAndWait('\r', '[FAIL] tui-smoke-case', 'case failed from list after note');
+    await waitUntil(() => readRun().executions[c.id]?.steps['s2']?.status === 'failed', 'list fail persisted');
+    // u resets the highlighted case back to pending, right from the list.
+    await sendAndWait('u', '[PEND] tui-smoke-case', 'case reset from list');
+    await waitUntil(() => readRun().executions[c.id] === undefined, 'case execution cleared by list reset');
+
+    await sendAndWait('\r', 'Look at the thing', 'detail screen');
+
+    stdin.write('p');
+    await waitUntil(() => readRun().executions[c.id]?.steps['s1']?.status === 'passed', 'step s1 marked passed');
+    // Marking s1 auto-advances the cursor to s2.
+    await waitUntil(() => stripAnsi(captured).includes('> [PEND] s2'), 'cursor auto-advanced to step s2');
+
+    // u on a step resets just that step to pending (no advance); p re-marks and advances again.
+    await sendAndWait('\x1b[A', '> [PASS] s1', 'back to step s1');
+    stdin.write('u');
+    await waitUntil(() => readRun().executions[c.id]?.steps['s1'] === undefined, 'step s1 reset to pending');
+    await sendAndWait('p', '> [PEND] s2', 'step s1 re-passed and auto-advanced again');
+    await waitUntil(() => readRun().executions[c.id]?.steps['s1']?.status === 'passed', 'step s1 re-marked passed');
+
+    // The command step is already selected: ask to run it, confirm with y, see stored output.
+    await sendAndWait('r', 'Run this command?', 'confirm screen');
+    stdin.write('y');
+    await waitUntil(() => readRun().executions[c.id]?.steps['s2']?.commandRun?.output.includes('tui-ran') === true, 'commandRun persisted');
+    await waitUntil(() => stripAnsi(captured.slice(-6000)).includes('exit=0'), 'command output screen');
+
+    await sendAndWait('\x1b', 'u/U reset', 'back on detail screen');
+
+    await sendAndWait('P', 'Mark the whole case as passed?', 'mark-case confirm');
+    stdin.write('y');
+    // The run already derived "completed" before this (passed+failed are both
+    // terminal), so wait on the step actually flipping to passed.
+    await waitUntil(() => readRun().executions[c.id]?.steps['s2']?.status === 'passed', 'whole-case pass applied to s2');
+    assert.equal(readRun().status, 'completed');
+    assert.equal(readRun().executions[c.id]?.steps['s2']?.status, 'passed');
+    assert.equal(readRun().executions[c.id]?.steps['s1']?.status, 'passed');
+  } catch (err) {
+    failure = err;
+  }
+
+  stdin.write('q');
+  const exited = await Promise.race([
+    instance.waitUntilExit().then(() => true),
+    new Promise<false>((r) => {
+      const timer = setTimeout(() => r(false), 3000);
+      timer.unref();
+    }),
+  ]);
+  if (!exited) instance.unmount();
+  if (failure) throw failure;
+  assert.ok(exited, 'TUI must exit on q from the detail screen');
+});
+
+test('startTui enters and leaves the alternate screen (full-screen app behaviour)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-tui-alt-'));
+  const { manager } = CaseManager.initProject(dir);
+
+  const stdout = new PassThrough() as PassThrough & { columns: number; rows: number; isTTY: boolean };
+  stdout.columns = 100;
+  stdout.rows = 30;
+  stdout.isTTY = true;
+  let captured = '';
+  stdout.on('data', (chunk: Buffer) => {
+    captured += chunk.toString();
+  });
+
+  const stdin = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: (mode: boolean) => unknown; setEncoding: (enc: string) => unknown };
+  stdin.isTTY = true;
+  stdin.setRawMode = () => stdin;
+  stdin.setEncoding = () => stdin;
+
+  const done = startTui(manager, { stdout, stdin } as never);
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline && !stripAnsi(captured).includes('[Test Runs]')) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.ok(captured.includes('\x1b[?1049h'), 'startTui must enter the alternate screen before rendering');
+  assert.ok(stripAnsi(captured).includes('Test Cases'), 'top menu must render both tabs');
+
+  // External change (as an agent/another terminal would make it): the open
+  // TUI must notice via its file watcher and reload the runs list.
+  manager.createRun({ title: 'External reload marker' });
+  const reloadDeadline = Date.now() + 8000;
+  while (Date.now() < reloadDeadline && !stripAnsi(captured).includes('External reload')) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.ok(stripAnsi(captured).includes('External reload'), 'TUI must auto-reload when JSON files change externally');
+
+  stdin.write('q');
+  await Promise.race([
+    done,
+    new Promise((_resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('startTui did not exit on q')), 8000);
+      timer.unref();
+    }),
+  ]);
+  assert.ok(captured.includes('\x1b[?1049l'), 'startTui must leave the alternate screen on exit');
+});
