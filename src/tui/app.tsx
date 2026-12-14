@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
-import { CaseManager, deriveCaseStatus, formatStepProgress, preconditionBlockers, summarizeRun, type RunSummary } from '../core/manager.js';
+import { CaseManager, deriveCaseStatus, diffCases, diffRun, diffRunsList, formatStepProgress, preconditionBlockers, summarizeRun, type RunSummary, type SnapshotChange } from '../core/manager.js';
 import { checkForUpdate } from '../core/update.js';
 import type { CaseExecution, CommandRun, RunCaseSnapshot, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
 import {
@@ -42,6 +42,51 @@ function RunStatusTag({ status, theme }: { status: RunStatus; theme: TuiTheme })
       {`${RUN_STATUS_SHAPES[status]} [${status}]`}
     </Text>
   );
+}
+
+/**
+ * One AL-31 toast line for a snapshot change. Attribution says `marked by
+ * <executor>` only when the changed file recorded one (the watcher sees file
+ * content only, never who wrote it) and `changed externally` otherwise.
+ */
+export function formatChangeLine(change: SnapshotChange): string {
+  const attribution = (executor: string | undefined, verb: string): string =>
+    executor ? `${verb} by ${executor}` : 'changed externally';
+  switch (change.kind) {
+    case 'step-status':
+      return `[${STATUS_LABELS[change.to]}] ${change.caseId} ${change.stepId} ${attribution(change.executor, 'marked')} - just now`;
+    case 'case-status':
+      return `[${STATUS_LABELS[change.to]}] ${change.caseId} ${attribution(change.executor, 'marked')} - just now`;
+    case 'step-note':
+      return `[NOTE] ${change.caseId} ${change.stepId} ${attribution(change.executor, 'note added')} - just now`;
+    case 'case-note':
+      return `[NOTE] ${change.caseId} ${attribution(change.executor, 'note added')} - just now`;
+    case 'command-run':
+      return `[CMD] ${change.caseId} ${change.stepId} command run exit=${change.exitCode ?? 'null'}${change.executor ? ` by ${change.executor}` : ' - changed externally'} - just now`;
+    case 'run-added':
+      return `run added ${change.runId} - just now`;
+    case 'run-deleted':
+      return `run deleted ${change.runId} - just now`;
+    case 'case-added':
+      return `case added ${change.caseId} - just now`;
+    case 'case-edited':
+      return `case ${change.caseId} changed externally - just now`;
+    case 'case-deleted':
+      return `case deleted ${change.caseId} - just now`;
+  }
+}
+
+/**
+ * The one-line toast for a burst of AL-31 changes: the first change, with
+ * the rest aggregated as `(+N more changes)`. A whole-case verdict (several
+ * step changes in one case) leads with the case line, not its first step.
+ */
+export function toastTextForChanges(changes: readonly SnapshotChange[]): string {
+  const first =
+    changes.find((c) => c.kind === 'case-status' && changes.filter((o) => o.kind === 'step-status' && o.caseId === c.caseId).length > 1) ??
+    changes[0]!;
+  const line = formatChangeLine(first);
+  return changes.length > 1 ? `${line} (+${changes.length - 1} more changes)` : line;
 }
 
 function truncate(text: string, max: number): string {
@@ -147,6 +192,13 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   const [noteText, setNoteText] = useState('');
   const [running, setRunning] = useState(false);
   const [lastCommandRun, setLastCommandRun] = useState<CommandRun | null>(null);
+  // AL-31 live-reload feedback: a one-line toast for applied external
+  // changes, the `l` follow pause, and batches counted while paused (or on
+  // a modal screen) instead of applied.
+  const [toast, setToast] = useState<string | null>(null);
+  const [followPaused, setFollowPaused] = useState(false);
+  const [pendingChanges, setPendingChanges] = useState(0);
+  const effectivePaused = followPaused || screen === 'note' || screen === 'confirm' || screen === 'output';
 
   // Display settings (AL-19): theme/wrap/compact start from the App prop,
   // CASEMANAGER_TUI_THEME, then .casemanager/config.json, then defaults.
@@ -201,32 +253,48 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     currentRunIdRef.current = run?.id ?? null;
   });
 
+  // AL-31: the watcher effect mounts once, so everything it needs is read
+  // through refs that the sync effect after the derived values keeps
+  // current every render: the last applied snapshot (the diff baseline -
+  // our own writes land in it via the same sync, so they never toast), the
+  // cursor identities, the filter text, and the pause state.
+  const baselineRef = useRef<{ run: TestRun | null; cases: TestCase[]; runs: RunSummary[] }>({
+    run: boot.run,
+    cases: boot.cases,
+    runs: boot.runs,
+  });
+  const cursorRef = useRef({
+    runId: null as string | null,
+    caseId: null as string | null,
+    stepId: null as string | null,
+    globalCaseId: null as string | null,
+    runIdx: 0,
+    caseIdx: 0,
+    stepIdx: 0,
+    globalIdx: 0,
+  });
+  const searchTextRef = useRef(searchText);
+  const screenRef = useRef(screen);
+  const followPausedRef = useRef(followPaused);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const applyReloadRef = useRef<() => void>(() => undefined);
+
   // Auto-reload: watch the .casemanager JSON files and refresh lists (and the
   // open run) when they change underneath us - an agent via MCP, a CLI in
-  // another terminal, or an editor saving a case. Selection indices are
-  // preserved (they clamp on render); our own writes also trigger this, which
-  // is harmless because the files on disk are already the source of truth.
+  // another terminal, or an editor saving a case. While follow is paused
+  // (`l`) or a modal screen is up (note/confirm/output), a change batch is
+  // only counted as `changes waiting: N`; the resume effect below applies it
+  // (with its toast) once the screen is interactive again.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const reload = () => {
-      reloadRuns();
-      reloadGlobalCases();
-      const runId = currentRunIdRef.current;
-      if (!runId) return;
-      try {
-        setRun(manager.getRun(runId));
-      } catch (err) {
-        if (errorMessage(err).includes('not found')) {
-          setRun(null);
-          setScreen('runs');
-          setPendingMark(null);
-          setPendingConfirm(null);
-          setNoteText('');
-          setLastCommandRun(null);
-        } else {
-          setError(errorMessage(err));
-        }
+      const paused =
+        followPausedRef.current || screenRef.current === 'note' || screenRef.current === 'confirm' || screenRef.current === 'output';
+      if (paused) {
+        setPendingChanges((n) => n + 1);
+        return;
       }
+      applyReloadRef.current();
     };
     const onChange = () => {
       if (timer) clearTimeout(timer);
@@ -249,10 +317,10 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     }
     return () => {
       if (timer) clearTimeout(timer);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       for (const watcher of watchers) watcher.close();
     };
-    // Mount once for the session: manager and setters are stable, the open
-    // run id is read through currentRunIdRef.
+    // Mount once for the session: everything else is read through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -286,6 +354,123 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   const casePreIdx =
     selectedCasePreIdx !== null && currentCase && selectedCasePreIdx < casePreCount ? selectedCasePreIdx : null;
   const currentCasePrecondition = casePreIdx !== null && currentCase ? currentCase.preconditions![casePreIdx]! : null;
+
+  // Runs after every render, before the resume effect below: the applied
+  // snapshot and cursor identities the watcher diffs and resolves against.
+  // Declared ahead of the resume effect so a reload applying on resume
+  // diffs against the state this render just applied (own writes included).
+  useEffect(() => {
+    baselineRef.current = { run, cases: globalCases, runs: runsList };
+    cursorRef.current = {
+      runId: runsList[runIdx]?.runId ?? null,
+      caseId: currentCase?.caseId ?? null,
+      stepId: currentStep?.id ?? null,
+      globalCaseId: currentGlobalCase?.id ?? null,
+      runIdx,
+      caseIdx,
+      stepIdx,
+      globalIdx: globalCaseIdx,
+    };
+    searchTextRef.current = searchText;
+    screenRef.current = screen;
+    followPausedRef.current = followPaused;
+  });
+
+  // AL-31: load the next snapshot, diff it against the applied baseline,
+  // and only then replace state - cursors re-resolved by identity (caseId /
+  // stepId / runId) against the new lists under the same filter, falling
+  // back to the clamped numeric index when the item is gone. External
+  // changes surface as one toast line; our own writes diff to nothing
+  // because the sync effect already moved the baseline onto them.
+  function applyReload() {
+    const baseline = baselineRef.current;
+    let nextRuns = baseline.runs;
+    let nextCases = baseline.cases;
+    try {
+      nextRuns = manager.listRuns().map(summarizeRun);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+    try {
+      nextCases = manager.listCases();
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+    const openedRunId = currentRunIdRef.current;
+    let nextRun: TestRun | null = null;
+    let runDeleted = false;
+    if (openedRunId) {
+      try {
+        nextRun = manager.getRun(openedRunId);
+      } catch (err) {
+        if (errorMessage(err).includes('not found')) {
+          runDeleted = true;
+        } else {
+          setError(errorMessage(err));
+          nextRun = baseline.run;
+        }
+      }
+    }
+    const changes: SnapshotChange[] = [
+      ...(nextRun ? diffRun(baseline.run, nextRun) : []),
+      ...diffRunsList(baseline.runs, nextRuns),
+      ...diffCases(baseline.cases, nextCases),
+    ];
+    const cursor = cursorRef.current;
+    const search = searchTextRef.current;
+    const clampIdx = (idx: number, length: number): number => Math.min(Math.max(0, idx), Math.max(0, length - 1));
+    const runPos = nextRuns.findIndex((r) => r.runId === cursor.runId);
+    setSelectedRunIdx(runPos >= 0 ? runPos : clampIdx(cursor.runIdx, nextRuns.length));
+    const filteredNextGlobal = nextCases.filter((c) => {
+      if (!search) return true;
+      const haystack = `${c.id} ${c.title} ${c.suite} ${c.tags.join(' ')}`.toLowerCase();
+      return haystack.includes(search.toLowerCase());
+    });
+    const globalPos = filteredNextGlobal.findIndex((c) => c.id === cursor.globalCaseId);
+    setSelectedGlobalCaseIdx(globalPos >= 0 ? globalPos : clampIdx(cursor.globalIdx, filteredNextGlobal.length));
+    if (nextRun) {
+      const filteredNextCases = nextRun.cases.filter((snap) => {
+        if (!search) return true;
+        const haystack = `${snap.caseId} ${snap.titleSnapshot} ${snap.suite} ${snap.tags.join(' ')}`.toLowerCase();
+        return haystack.includes(search.toLowerCase());
+      });
+      const casePos = filteredNextCases.findIndex((snap) => snap.caseId === cursor.caseId);
+      setSelectedCaseIdx(casePos >= 0 ? casePos : clampIdx(cursor.caseIdx, filteredNextCases.length));
+      const nextSnap = nextRun.cases.find((snap) => snap.caseId === cursor.caseId);
+      if (nextSnap && cursor.stepId) {
+        const stepPos = nextSnap.steps.findIndex((s) => s.id === cursor.stepId);
+        if (stepPos >= 0) setSelectedStepIdx(stepPos);
+      }
+    }
+    setRunsList(nextRuns);
+    setGlobalCases(nextCases);
+    if (runDeleted) {
+      setRun(null);
+      setScreen('runs');
+      setPendingMark(null);
+      setPendingConfirm(null);
+      setNoteText('');
+      setLastCommandRun(null);
+    } else if (nextRun) {
+      setRun(nextRun);
+    }
+    if (changes.length > 0) {
+      setToast(toastTextForChanges(changes));
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => setToast(null), 5000);
+      toastTimerRef.current.unref?.();
+    }
+  }
+  applyReloadRef.current = applyReload;
+
+  // Resume: leaving the pause (`l` again) or a modal screen applies the
+  // counted batches exactly once, toast included.
+  useEffect(() => {
+    if (!effectivePaused && pendingChanges > 0) {
+      setPendingChanges(0);
+      applyReloadRef.current();
+    }
+  }, [effectivePaused, pendingChanges]);
 
   function reloadRuns() {
     try {
@@ -481,8 +666,9 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     // Display settings: t cycles the theme (the whole TUI re-renders in the
     // new colours) and saves the pick to config.json, c cycles compact
     // auto/forced on/forced off and w toggles text wrapping on detail/case
-    // screens, both session-only. Note and search input never reach here, so
-    // typing these letters still works there.
+    // screens, both session-only. l toggles AL-31 follow-pause. Note and
+    // search input never reach here, so typing these letters still works
+    // there.
     if (input === 't') {
       const next = nextTheme(themeName);
       setThemeName(next);
@@ -499,6 +685,10 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     }
     if (input === 'w') {
       setWrapOn((v) => !v);
+      return;
+    }
+    if (input === 'l') {
+      setFollowPaused((v) => !v);
       return;
     }
 
@@ -786,18 +976,30 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }
 
   function renderFooter() {
+    // AL-31: while batches wait, the counter takes the hints row; while
+    // manually paused it shows how to resume. On compact terminals the
+    // toast takes this same row (rendered in the compact branch) instead
+    // of stealing a screen row.
+    const footerLeft =
+      pendingChanges > 0 ? `changes waiting: ${pendingChanges}` : followPaused ? 'follow paused - l resumes' : hintsForScreen();
     if (compact) {
       // Small terminal: the hints get the whole row (the project path in the
       // top bar and headings already says where we are).
       return (
         <Box flexDirection="row" paddingX={padX}>
-          <Text color={theme.muted}>{truncate(hintsForScreen(), Math.max(10, termCols - 2 * padX))}</Text>
+          {toast ? (
+            <Text color={theme.warning} bold>
+              {truncate(toast, Math.max(10, termCols - 2 * padX))}
+            </Text>
+          ) : (
+            <Text color={theme.muted}>{truncate(footerLeft, Math.max(10, termCols - 2 * padX))}</Text>
+          )}
         </Box>
       );
     }
     const projectPathText = truncate(manager.projectRoot, 34);
     const rightWidth = projectName.length + 1 + projectPathText.length;
-    const hints = truncate(hintsForScreen(), Math.max(20, termCols - rightWidth - 6));
+    const hints = truncate(footerLeft, Math.max(20, termCols - rightWidth - 6));
     return (
       <Box flexDirection="row" justifyContent="space-between" paddingX={padX}>
         <Text color={theme.muted}>{hints}</Text>
@@ -822,6 +1024,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         <Text color={theme.foreground}>Test Cases: / filter cases, enter views a case definition (read-only)</Text>
         <Text color={theme.foreground}>Case detail: p/f/b/s mark step (advances) - u reset step - P/F whole case - U reset case - r run command</Text>
         <Text color={theme.foreground}>Display: t cycles 9 themes (dark, light, high-contrast, colourblind-safe, solarized-dark, solarized-light, nord, dracula, catppuccin) and saves the pick - c compact - w wrap (session only)</Text>
+        <Text color={theme.foreground}>Live follow: l pauses/resumes reloading changes made elsewhere - while paused (and on note/confirm/output screens) changes wait as changes waiting: N and apply on resume, with a toast naming the first change</Text>
         <Text color={theme.muted}>{truncate(`Now: theme=${themeName} (saved to config) · compact=${compactLabel} · wrap=${wrapOn ? 'on' : 'off'} (c/w session only; defaults: config tuiTheme/tuiCompact/tuiWrap, env ${TUI_THEME_ENV})`, lineWidth)}</Text>
         <Text color={theme.foreground}>All changes are written immediately to .casemanager JSON files.</Text>
       </Box>
@@ -1420,6 +1623,13 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         <Text color={theme.error} bold>
           x Error: {truncate(error, Math.max(12, termCols - 10))}
         </Text>
+      ) : null}
+      {toast && !compact ? (
+        <Box flexDirection="row" paddingX={padX}>
+          <Text color={theme.warning} bold>
+            {truncate(toast, Math.max(10, termCols - 2 * padX))}
+          </Text>
+        </Box>
       ) : null}
       {renderFooter()}
     </Box>

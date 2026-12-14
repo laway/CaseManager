@@ -122,6 +122,111 @@ export function formatStepProgress(terminalSteps: number, totalSteps: number, ba
   return `${bar} ${fraction}`;
 }
 
+/**
+ * One externally visible change between two snapshots of a run (AL-31): what
+ * a live-reloading client (the TUI watcher) reports as a toast. Pure diffing
+ * of the loaded objects - the watcher sees file content only, so `executor`
+ * is whatever the file recorded, and stays undefined when it recorded none.
+ */
+export type RunChange =
+  | { kind: 'step-status'; caseId: string; stepId: string; from: Status; to: Status; executor?: string }
+  | { kind: 'case-status'; caseId: string; from: Status; to: Status; executor?: string }
+  | { kind: 'step-note'; caseId: string; stepId: string; executor?: string }
+  | { kind: 'case-note'; caseId: string; executor?: string }
+  | { kind: 'command-run'; caseId: string; stepId: string; exitCode: number | null; executor?: string };
+
+/** A run appearing in or vanishing from the runs list between two loads (AL-31). */
+export type RunListChange =
+  | { kind: 'run-added'; runId: string; title: string }
+  | { kind: 'run-deleted'; runId: string; title: string };
+
+/** A case file appearing, changing, or vanishing between two loads (AL-31). */
+export type CaseFileChange =
+  | { kind: 'case-added'; caseId: string }
+  | { kind: 'case-edited'; caseId: string }
+  | { kind: 'case-deleted'; caseId: string };
+
+export type SnapshotChange = RunChange | RunListChange | CaseFileChange;
+
+function recordedExecutor(run: TestRun, caseId: string): string | undefined {
+  const executor = run.executions[caseId]?.executor?.trim();
+  return executor ? executor : undefined;
+}
+
+/**
+ * Changes from `before` to `after` for one run (AL-31), in snapshot case
+ * order: per step a status change, an added/changed note and added command
+ * evidence, then the case note, then the derived case status. A missing
+ * run (or a different run) diffs to nothing - run added/deleted is the runs
+ * list diff's job, not this one's.
+ */
+export function diffRun(before: TestRun | null, after: TestRun | null): RunChange[] {
+  if (!before || !after || before.id !== after.id) return [];
+  const changes: RunChange[] = [];
+  for (const snap of after.cases) {
+    const execBefore = before.executions[snap.caseId];
+    const execAfter = after.executions[snap.caseId];
+    const executor = recordedExecutor(after, snap.caseId);
+    for (const step of snap.steps) {
+      const stepBefore = execBefore?.steps[step.id];
+      const stepAfter = execAfter?.steps[step.id];
+      const from = stepBefore?.status ?? 'pending';
+      const to = stepAfter?.status ?? 'pending';
+      if (from !== to) {
+        changes.push({ kind: 'step-status', caseId: snap.caseId, stepId: step.id, from, to, ...(executor ? { executor } : {}) });
+      }
+      if (stepAfter?.note && stepAfter.note !== stepBefore?.note) {
+        changes.push({ kind: 'step-note', caseId: snap.caseId, stepId: step.id, ...(executor ? { executor } : {}) });
+      }
+      if (stepAfter?.commandRun && JSON.stringify(stepAfter.commandRun) !== JSON.stringify(stepBefore?.commandRun)) {
+        changes.push({
+          kind: 'command-run',
+          caseId: snap.caseId,
+          stepId: step.id,
+          exitCode: stepAfter.commandRun.exitCode,
+          ...(executor ? { executor } : {}),
+        });
+      }
+    }
+    if (execAfter?.note && execAfter.note !== execBefore?.note) {
+      changes.push({ kind: 'case-note', caseId: snap.caseId, ...(executor ? { executor } : {}) });
+    }
+    const snapBefore = before.cases.find((c) => c.caseId === snap.caseId);
+    const fromCase = deriveCaseStatus(snapBefore?.steps ?? snap.steps, execBefore);
+    const toCase = deriveCaseStatus(snap.steps, execAfter);
+    if (fromCase !== toCase) {
+      changes.push({ kind: 'case-status', caseId: snap.caseId, from: fromCase, to: toCase, ...(executor ? { executor } : {}) });
+    }
+  }
+  return changes;
+}
+
+/** Runs added/removed between two runs-list loads (AL-31): added in list order, then removed in list order. */
+export function diffRunsList(before: readonly RunSummary[], after: readonly RunSummary[]): RunListChange[] {
+  const beforeIds = new Set(before.map((r) => r.runId));
+  const afterIds = new Set(after.map((r) => r.runId));
+  return [
+    ...after.filter((r) => !beforeIds.has(r.runId)).map((r): RunListChange => ({ kind: 'run-added', runId: r.runId, title: r.title })),
+    ...before.filter((r) => !afterIds.has(r.runId)).map((r): RunListChange => ({ kind: 'run-deleted', runId: r.runId, title: r.title })),
+  ];
+}
+
+/** Case files added/edited/deleted between two case-list loads (AL-31); any content difference counts as edited. */
+export function diffCases(before: readonly TestCase[], after: readonly TestCase[]): CaseFileChange[] {
+  const beforeById = new Map(before.map((c) => [c.id, c]));
+  const afterIds = new Set(after.map((c) => c.id));
+  const changes: CaseFileChange[] = [];
+  for (const c of after) {
+    const prev = beforeById.get(c.id);
+    if (!prev) changes.push({ kind: 'case-added', caseId: c.id });
+    else if (JSON.stringify(prev) !== JSON.stringify(c)) changes.push({ kind: 'case-edited', caseId: c.id });
+  }
+  for (const c of before) {
+    if (!afterIds.has(c.id)) changes.push({ kind: 'case-deleted', caseId: c.id });
+  }
+  return changes;
+}
+
 export interface StatusCounts {
   passed: number;
   failed: number;
