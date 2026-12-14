@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "sample-verify-the-workspace-is-reachable",
+  "title": "Sample: verify the workspace is reachable",
+  "suite": "sample",
+  "tags": [
+    "smoke"
+  ],
+  "preconditions": "Node.js is on PATH",
+  "steps": [
+    {
+      "id": "s1",
+      "action": "Open any editor and confirm this project folder exists",
+      "expected": "The .casemanager folder is visible"
+    },
+    {
+      "id": "s2",
+      "action": "Run the sample command step",
+      "expected": "Output contains: casemanager sample ok",
+      "command": "node -e \"console.log('casemanager sample ok')\""
+    }
+  ],
+  "createdAt": "2026-12-14T12:34:21.285Z",
+  "updatedAt": "2026-12-14T12:34:21.285Z"
+}

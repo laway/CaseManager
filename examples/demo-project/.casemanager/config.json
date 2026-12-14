@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "confirmCommands": true,
+  "commandTimeoutMs": 120000,
+  "maxOutputChars": 8000
+}

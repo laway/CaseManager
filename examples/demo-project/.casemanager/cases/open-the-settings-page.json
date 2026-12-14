@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "open-the-settings-page",
+  "title": "Open the settings page",
+  "suite": "demo",
+  "tags": [
+    "manual"
+  ],
+  "preconditions": "A logged-in browser session",
+  "steps": [
+    {
+      "id": "s1",
+      "action": "Navigate to Settings"
+    },
+    {
+      "id": "s2",
+      "action": "Confirm the profile section is visible"
+    }
+  ],
+  "createdAt": "2026-12-14T12:34:21.449Z",
+  "updatedAt": "2026-12-14T12:34:21.449Z"
+}

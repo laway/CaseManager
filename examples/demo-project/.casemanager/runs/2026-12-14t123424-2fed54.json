@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "id": "2026-12-14t123424-2fed54",
+  "title": "Demo run - explore me",
+  "status": "in-progress",
+  "createdAt": "2026-12-14T12:34:24.921Z",
+  "finishedAt": null,
+  "baseCommit": "77b996e",
+  "cases": [
+    {
+      "caseId": "open-the-settings-page",
+      "titleSnapshot": "Open the settings page",
+      "suite": "demo",
+      "tags": [
+        "manual"
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Navigate to Settings"
+        },
+        {
+          "id": "s2",
+          "action": "Confirm the profile section is visible"
+        }
+      ]
+    },
+    {
+      "caseId": "sample-verify-the-workspace-is-reachable",
+      "titleSnapshot": "Sample: verify the workspace is reachable",
+      "suite": "sample",
+      "tags": [
+        "smoke"
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Open any editor and confirm this project folder exists",
+          "expected": "The .casemanager folder is visible"
+        },
+        {
+          "id": "s2",
+          "action": "Run the sample command step",
+          "expected": "Output contains: casemanager sample ok",
+          "command": "node -e \"console.log('casemanager sample ok')\""
+        }
+      ]
+    }
+  ],
+  "executions": {
+    "sample-verify-the-workspace-is-reachable": {
+      "note": "",
+      "executor": "demo",
+      "steps": {
+        "s1": {
+          "status": "passed",
+          "note": "Demo data: folder is visible, command step left for you to run in the TUI",
+          "updatedAt": "2026-12-14T12:34:29.224Z"
+        }
+      }
+    }
+  }
+}
