@@ -1,0 +1,386 @@
+#!/usr/bin/env node
+import { Command } from 'commander';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { CaseManager, deriveCaseStatus, summarizeRun } from '../core/manager.js';
+import type { Status, TestRun } from '../core/types.js';
+
+const TERMINAL_CHOICES = ['passed', 'failed', 'blocked', 'skipped'] as const;
+const STATUS_CHOICES = [...TERMINAL_CHOICES, 'pending'] as const;
+type MarkStatus = (typeof TERMINAL_CHOICES)[number];
+type AnyStatus = (typeof STATUS_CHOICES)[number];
+
+function statusTag(status: Status): string {
+  const labels: Record<Status, string> = { pending: 'PEND', passed: 'PASS', failed: 'FAIL', blocked: 'BLOCK', skipped: 'SKIP' };
+  return `[${labels[status]}]`;
+}
+
+function detailedRun(run: TestRun) {
+  return {
+    ...run,
+    summary: summarizeRun(run),
+    cases: run.cases.map((snap) => ({
+      ...snap,
+      derivedStatus: deriveCaseStatus(snap.steps, run.executions[snap.caseId]),
+      execution: run.executions[snap.caseId] ?? null,
+    })),
+  };
+}
+
+async function askConfirm(command: string): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  // On stdin EOF the question callback never fires; treat close as a decline
+  // instead of letting the process exit silently with a pending promise.
+  return new Promise<boolean>((resolvePromise) => {
+    let done = false;
+    const finish = (value: boolean) => {
+      if (done) return;
+      done = true;
+      rl.close();
+      resolvePromise(value);
+    };
+    rl.on('close', () => finish(false));
+    void rl.question(`Run command: ${command}\nRun it? [y/N] `).then((answer) => {
+      finish(['y', 'yes'].includes(answer.trim().toLowerCase()));
+    });
+  });
+}
+
+function readVersion(): string {
+  try {
+    const raw = readFileSync(new URL('../../package.json', import.meta.url), 'utf8');
+    return (JSON.parse(raw) as { version?: string }).version ?? '0.1.0';
+  } catch {
+    return '0.1.0';
+  }
+}
+
+function readInputFile(path: string): unknown {
+  const text = path === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(path), 'utf8');
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new Error(`Input file ${path} is not valid JSON`);
+  }
+}
+
+function collect(value: string, previous: string[]): string[] {
+  return [...previous, value];
+}
+
+const program = new Command();
+program
+  .name('casemanager')
+  .description('Console test case / test run manager (committable JSON, CLI + MCP + TUI)')
+  .version(readVersion())
+  .option('--project <path>', 'project root containing .casemanager/ (overrides CASEMANAGER_PROJECT and walk-up discovery)');
+
+function getManager(): CaseManager {
+  return CaseManager.open({ project: program.opts<{ project?: string }>().project });
+}
+
+program
+  .command('init')
+  .argument('[path]', 'target project folder (default: --project or the current directory)')
+  .description('Create .casemanager/ with a default config and one sample case')
+  .action((pathArg: string | undefined) => {
+    const target = resolve(pathArg ?? program.opts<{ project?: string }>().project ?? process.cwd());
+    const { sampleCase } = CaseManager.initProject(target);
+    console.log(`Initialized ${join(target, '.casemanager')}`);
+    console.log(`Sample case: ${sampleCase.id} (${join(target, '.casemanager', 'cases', `${sampleCase.id}.json`)})`);
+    console.log('Warning: step command output is stored in these JSON files - never run a step that prints secrets.');
+  });
+
+const caseCmd = program.command('case').description('Manage test cases');
+
+caseCmd
+  .command('list')
+  .description('List test cases')
+  .option('--suite <name>', 'only cases in this suite')
+  .option('--tag <tag>', 'only cases carrying this tag')
+  .option('--search <text>', 'substring search over id, title, suite, tags and step actions')
+  .option('--json', 'machine-readable output')
+  .action((opts: { suite?: string; tag?: string; search?: string; json?: boolean }) => {
+    const cases = getManager().listCases({ suite: opts.suite, tag: opts.tag, search: opts.search });
+    if (opts.json) {
+      console.log(JSON.stringify(cases, null, 2));
+      return;
+    }
+    if (cases.length === 0) {
+      console.log('No cases found.');
+      return;
+    }
+    for (const c of cases) {
+      console.log(`${c.id}  [${c.suite}]${c.tags.length ? ` (${c.tags.join(', ')})` : ''}  ${c.title} - ${c.steps.length} step(s)`);
+    }
+  });
+
+caseCmd
+  .command('show')
+  .argument('<id>', 'case id')
+  .description('Show one test case in full')
+  .option('--json', 'machine-readable output')
+  .action((id: string, opts: { json?: boolean }) => {
+    const testCase = getManager().getCase(id);
+    if (opts.json) {
+      console.log(JSON.stringify(testCase, null, 2));
+      return;
+    }
+    console.log(`${testCase.id} - ${testCase.title}`);
+    console.log(`Suite: ${testCase.suite}${testCase.tags.length ? `  Tags: ${testCase.tags.join(', ')}` : ''}`);
+    if (testCase.preconditions) console.log(`Preconditions: ${testCase.preconditions}`);
+    testCase.steps.forEach((s, i) => {
+      console.log(`  ${i + 1}. [${s.id}] ${s.action}`);
+      if (s.expected) console.log(`     expected: ${s.expected}`);
+      if (s.command) console.log(`     command:  ${s.command}`);
+    });
+  });
+
+caseCmd
+  .command('create')
+  .description('Create a test case from a JSON file (canonical) or from flags')
+  .option('--file <path>', 'case JSON file, or - for stdin')
+  .option('--title <title>', 'case title')
+  .option('--suite <name>', 'suite (default: default)')
+  .option('--tag <tag>', 'tag (repeatable)', collect, [] as string[])
+  .option('--precondition <text>', 'preconditions text')
+  .option('--step <action>', 'step action (repeatable)', collect, [] as string[])
+  .option('--json', 'machine-readable output')
+  .action((opts: { file?: string; title?: string; suite?: string; tag: string[]; precondition?: string; step: string[]; json?: boolean }) => {
+    const manager = getManager();
+    let input: unknown;
+    if (opts.file) {
+      input = readInputFile(opts.file);
+    } else {
+      if (!opts.title) throw new Error('case create needs --file <case.json|-> or --title "..." with at least one --step');
+      if (opts.step.length === 0) throw new Error('case create with flags needs at least one --step "<action>"');
+      input = {
+        title: opts.title,
+        ...(opts.suite ? { suite: opts.suite } : {}),
+        ...(opts.tag.length ? { tags: opts.tag } : {}),
+        ...(opts.precondition ? { preconditions: opts.precondition } : {}),
+        steps: opts.step.map((action) => ({ action })),
+      };
+    }
+    const created = manager.createCase(input);
+    if (opts.json) console.log(JSON.stringify(created, null, 2));
+    else console.log(`Created case ${created.id} - ${created.title}`);
+  });
+
+caseCmd
+  .command('update')
+  .argument('<id>', 'case id')
+  .description('Replace a case from a JSON file (id and createdAt are preserved)')
+  .requiredOption('--file <path>', 'case JSON file, or - for stdin')
+  .option('--json', 'machine-readable output')
+  .action((id: string, opts: { file: string; json?: boolean }) => {
+    const updated = getManager().updateCase(id, readInputFile(opts.file));
+    if (opts.json) console.log(JSON.stringify(updated, null, 2));
+    else console.log(`Updated case ${updated.id} - ${updated.title}`);
+  });
+
+caseCmd
+  .command('delete')
+  .argument('<id>', 'case id')
+  .description('Delete a case file (existing runs keep their snapshot)')
+  .option('--yes', 'confirm the deletion')
+  .action((id: string, opts: { yes?: boolean }) => {
+    if (!opts.yes) throw new Error(`Refusing to delete case "${id}" without --yes`);
+    getManager().deleteCase(id);
+    console.log(`Deleted case ${id}`);
+  });
+
+const runCmd = program.command('run').description('Manage test runs and executions');
+
+runCmd
+  .command('create')
+  .description('Create a run, snapshotting the selected cases (default: all cases in the project)')
+  .option('--title <title>', 'run title')
+  .option('--suite <name>', 'only cases in this suite')
+  .option('--tag <tag>', 'only cases carrying this tag (repeatable)', collect, [] as string[])
+  .option('--case <id...>', 'explicit case ids (space separated)')
+  .option('--json', 'machine-readable output')
+  .action((opts: { title?: string; suite?: string; tag: string[]; case?: string[]; json?: boolean }) => {
+    const run = getManager().createRun({
+      title: opts.title,
+      caseIds: opts.case,
+      suite: opts.suite,
+      tags: opts.tag.length ? opts.tag : undefined,
+    });
+    if (opts.json) console.log(JSON.stringify(run, null, 2));
+    else console.log(`Created run ${run.id} - ${run.title} (${run.cases.length} case(s))`);
+  });
+
+runCmd
+  .command('duplicate')
+  .argument('<runId>', 'run id to duplicate')
+  .description('Duplicate a run: new pending run with the same case snapshots, no executions carried over')
+  .option('--title <title>', 'title for the copy (default: "<source title> (copy)")')
+  .option('--json', 'machine-readable output')
+  .action((runId: string, opts: { title?: string; json?: boolean }) => {
+    const copy = getManager().duplicateRun(runId, { title: opts.title });
+    if (opts.json) console.log(JSON.stringify(copy, null, 2));
+    else console.log(`Duplicated run ${runId} as ${copy.id} - ${copy.title} (${copy.cases.length} case(s))`);
+  });
+
+runCmd
+  .command('list')
+  .description('List runs, newest first')
+  .option('--json', 'machine-readable output')
+  .action((opts: { json?: boolean }) => {
+    const runs = getManager().listRuns().map(summarizeRun);
+    if (opts.json) {
+      console.log(JSON.stringify(runs, null, 2));
+      return;
+    }
+    if (runs.length === 0) {
+      console.log('No runs yet. Create one with: casemanager run create');
+      return;
+    }
+    for (const s of runs) {
+      const c = s.counts;
+      console.log(`${s.runId}  [${s.status}]  ${s.title}  -  ${s.totalCases} case(s): ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending`);
+    }
+  });
+
+runCmd
+  .command('show')
+  .argument('<runId>', 'run id')
+  .description('Show a run with per-case derived statuses')
+  .option('--json', 'machine-readable output')
+  .action((runId: string, opts: { json?: boolean }) => {
+    const run = getManager().getRun(runId);
+    if (opts.json) {
+      console.log(JSON.stringify(detailedRun(run), null, 2));
+      return;
+    }
+    const summary = summarizeRun(run);
+    console.log(`Run ${run.id} - ${run.title}`);
+    console.log(`Status: ${run.status}  Created: ${run.createdAt}${run.finishedAt ? `  Finished: ${run.finishedAt}` : ''}${run.baseCommit ? `  Base commit: ${run.baseCommit}` : ''}`);
+    for (const snap of run.cases) {
+      const derived = deriveCaseStatus(snap.steps, run.executions[snap.caseId]);
+      console.log(`  ${statusTag(derived)} ${snap.caseId} - ${snap.titleSnapshot}`);
+    }
+    const c = summary.counts;
+    console.log(`Summary: ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending (of ${summary.totalCases})`);
+  });
+
+runCmd
+  .command('finish')
+  .argument('<runId>', 'run id')
+  .description('Mark a run completed (recording a result afterwards reopens it)')
+  .action((runId: string) => {
+    const run = getManager().finishRun(runId);
+    console.log(`Finished run ${run.id} - ${run.title}`);
+  });
+
+program
+  .command('execute')
+  .argument('<runId>', 'run id')
+  .argument('<caseId>', 'case id in the run')
+  .argument('<stepId>', 'step id in the case')
+  .description('Run a step command (confirmed), optionally marking the step afterwards')
+  .option('--yes', 'skip the confirmation prompt')
+  .option('--mark <status>', `mark the step afterwards with: ${TERMINAL_CHOICES.join(', ')}`)
+  .option('--note <text>', 'note stored with the --mark result')
+  .option('--executor <name>', 'executor name stored on the case execution')
+  .action(async (runId: string, caseId: string, stepId: string, opts: { yes?: boolean; mark?: string; note?: string; executor?: string }) => {
+    const manager = getManager();
+    const preview = await manager.runStepCommand(runId, caseId, stepId, { confirm: false });
+    if (preview.requiresConfirmation !== true) throw new Error('Unexpected preview result');
+    let confirmed = opts.yes === true;
+    if (!confirmed && manager.loadConfig().confirmCommands) {
+      confirmed = await askConfirm(preview.command);
+    } else if (!confirmed) {
+      confirmed = true;
+    }
+    if (!confirmed) {
+      console.log('Not run.');
+      return;
+    }
+    const outcome = await manager.runStepCommand(runId, caseId, stepId, { confirm: true, executor: opts.executor });
+    if (outcome.requiresConfirmation) throw new Error('Command was not confirmed');
+    const { commandRun } = outcome;
+    console.log(`$ ${commandRun.command}`);
+    if (commandRun.output) console.log(commandRun.output);
+    console.log(
+      `exit=${commandRun.exitCode ?? 'null'} duration=${commandRun.durationMs}ms${commandRun.timedOut ? ' TIMED OUT' : ''}${commandRun.outputTruncated ? ' (output truncated)' : ''}`,
+    );
+    if (opts.mark) {
+      if (!(TERMINAL_CHOICES as readonly string[]).includes(opts.mark)) {
+        throw new Error(`Invalid --mark "${opts.mark}": expected one of ${TERMINAL_CHOICES.join(', ')}`);
+      }
+      manager.recordStepResult(runId, caseId, stepId, opts.mark as MarkStatus, { note: opts.note, executor: opts.executor });
+      console.log(`Marked step ${stepId} of ${caseId} as ${opts.mark}`);
+    }
+    if (commandRun.timedOut || commandRun.exitCode !== 0) process.exitCode = 2;
+  });
+
+program
+  .command('mark')
+  .argument('<runId>', 'run id')
+  .argument('<caseId>', 'case id in the run')
+  .argument('[stepId]', 'step id (omit to mark the whole case)')
+  .description('Record a step or case result')
+  .requiredOption('--status <status>', `status: ${STATUS_CHOICES.join(', ')} (pending resets the step/case to unmarked)`)
+  .option('--note <text>', 'note stored with the result')
+  .option('--executor <name>', 'executor name stored on the case execution')
+  .action((runId: string, caseId: string, stepId: string | undefined, opts: { status: string; note?: string; executor?: string }) => {
+    if (!(STATUS_CHOICES as readonly string[]).includes(opts.status)) {
+      throw new Error(`Invalid --status "${opts.status}": expected one of ${STATUS_CHOICES.join(', ')}`);
+    }
+    const manager = getManager();
+    const status = opts.status as AnyStatus;
+    if (stepId) {
+      manager.recordStepResult(runId, caseId, stepId, status, { note: opts.note, executor: opts.executor });
+      console.log(`Marked step ${stepId} of ${caseId} in run ${runId} as ${status}`);
+    } else {
+      manager.recordCaseResult(runId, caseId, status, { note: opts.note, executor: opts.executor });
+      console.log(`Marked case ${caseId} in run ${runId} as ${status} (all steps)`);
+    }
+  });
+
+program
+  .command('summary')
+  .description('Project totals: cases by suite, runs, last run result')
+  .option('--json', 'machine-readable output')
+  .action((opts: { json?: boolean }) => {
+    const summary = getManager().getSummary();
+    if (opts.json) {
+      console.log(JSON.stringify(summary, null, 2));
+      return;
+    }
+    console.log(`Project: ${summary.projectRoot}`);
+    console.log(`Cases: ${summary.totalCases} (${Object.entries(summary.suites).map(([s, n]) => `${s}: ${n}`).join(', ') || 'none'})`);
+    console.log(`Runs: ${summary.totalRuns}`);
+    if (summary.lastRun) {
+      const c = summary.lastRun.counts;
+      console.log(`Last run ${summary.lastRun.runId} [${summary.lastRun.status}]: ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending`);
+    }
+  });
+
+program
+  .command('tui')
+  .description('Open the terminal UI: browse runs/cases, run step commands, mark results')
+  .option('--run <runId>', 'open this run directly')
+  .action(async (opts: { run?: string }) => {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new Error('The TUI needs a real terminal (stdin/stdout is not a TTY). Use the CLI commands instead: casemanager case list, casemanager run show <runId>, casemanager mark ..., casemanager execute ...');
+    }
+    const { startTui } = await import('../tui/app.js');
+    await startTui(getManager(), { runId: opts.run });
+  });
+
+program
+  .command('mcp')
+  .description('Start the MCP server on stdio (equivalent to the casemanager-mcp bin)')
+  .action(async () => {
+    const { startMcpServer } = await import('../mcp/server.js');
+    startMcpServer(program.opts<{ project?: string }>().project);
+  });
+
+program.parseAsync().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});
