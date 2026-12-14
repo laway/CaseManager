@@ -214,6 +214,17 @@ The TUI is a full-screen app: a top menu switches between **Test Runs** and **Te
 
 Display keys: `t` cycles the theme (dark, light, high-contrast, colourblind-safe, solarized-dark, solarized-light, nord, dracula, catppuccin; statuses carry a shape plus label - `+ [PASS]`, `x [FAIL]`, `! [BLOCK]`, `. [PEND]`, `- [SKIP]` - so colour is never the only signal), `c` cycles compact layout (auto below 100x28 terminals, forced on, forced off), and `w` toggles wrapping of long expected/action text on detail screens. Theme/wrap/compact changes with these keys apply to the current session only; set `tuiTheme`/`tuiWrap`/`tuiCompact` in config.json (Step 4) or `CASEMANAGER_TUI_THEME` to change the defaults. `?` help shows the current display settings.
 
+### The web UI (same operations in the browser)
+
+```powershell
+casemanager web                 # http://127.0.0.1:3000
+casemanager web --port 4173     # pick a port
+```
+
+The web UI mirrors the TUI screen for screen: Test Runs (open, new run with optional title and run-level setup items, duplicate), Test Cases (filter, read-only case view), a run's case list (filter, pass/fail/reset straight from the list, tick run setup items), and case detail (tick case preconditions, mark steps with notes, pass/fail/reset the whole case, run command steps). A command step asks for confirmation in a dialog that shows the exact command first, then shows the captured output like the TUI output screen - and still refuses while preconditions are unchecked. The page reloads live when an agent, CLI, TUI or editor changes the JSON files, and the theme picker plus compact/wrap toggles in the top bar do what the `t`/`c`/`w` keys do (session only, same config defaults). `?` opens help.
+
+Security note: `casemanager web` binds `127.0.0.1` only, so only this machine can reach it - that matters because command steps execute shell commands from the case files. `--host 0.0.0.0` exposes it to your network; only do that on a network you trust, and stop the server when you are done (Ctrl+C).
+
 ### Step 14. Commit the results
 
 ```powershell
@@ -227,7 +238,7 @@ Concurrent writers are safe: saves to a run are serialized with a short-lived fi
 
 1. Add or edit cases as the software changes (`case create` / editor on JSON, commit).
 2. `run create` when you want a test pass recorded.
-3. Execute: `execute` for command steps, `mark` for manual steps - or the TUI, or ask the agent via MCP.
+3. Execute: `execute` for command steps, `mark` for manual steps - or the TUI / web UI, or ask the agent via MCP.
 4. `run show` / `summary` to see the outcome, commit `.casemanager/`.
 
 For a safe dry run of all of the above, point any command at the bundled demo instead of your project: `casemanager --project examples/demo-project tui` (run from the repo root, or use the absolute path to it).

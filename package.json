@@ -1,7 +1,7 @@
 {
   "name": "@alexlaway/casemanager",
   "version": "0.1.0",
-  "description": "Console test case / test run manager: committable JSON storage, CLI, MCP server and TUI",
+  "description": "Console test case / test run manager: committable JSON storage, CLI, MCP server, TUI and web UI",
   "type": "module",
   "bin": {
     "casemanager": "./dist/cli/main.js",

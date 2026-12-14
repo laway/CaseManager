@@ -16,7 +16,7 @@ CaseManager keeps the whole test record inside the project, as committable JSON 
 - a **test run** snapshots a set of cases and records, step by step, what was executed, what output came back, and whether it passed, failed, was blocked, skipped, or reset;
 - because runs snapshot the cases at creation time, editing a case later never rewrites what a past run actually tested. The git history of the JSON files *is* the test evidence history.
 
-The same core powers three front-ends - a full-screen TUI, a scriptable CLI, and an MCP server - so a human, a script in CI, and an AI agent all operate on exactly the same files in exactly the same way. No server, no account, no database to host.
+The same core powers four front-ends - a full-screen TUI, a web UI, a scriptable CLI, and an MCP server - so a human, a script in CI, and an AI agent all operate on exactly the same files in exactly the same way. No server, no account, no database to host (the web UI is served by the tool itself, on your machine only by default).
 
 ## Features
 
@@ -48,6 +48,7 @@ The same core powers three front-ends - a full-screen TUI, a scriptable CLI, and
 
   ![CaseManager TUI - run setup preconditions and cases sections](docs/images/tui-cases.png)
 
+- **Web UI** - `casemanager web` serves the TUI's operations in the browser (default `http://127.0.0.1:3000`, loopback only unless `--host` says otherwise): browse runs and cases, create and duplicate runs, mark steps and cases with notes, tick preconditions, and run command steps behind a confirmation dialog that shows the exact command. It reloads live when the JSON files change, and carries the same nine themes plus compact/wrap toggles. Built on `node:http` alone - no new dependency.
 - **CLI for scripts and CI** - every operation is a command with `--json` output; `execute` exits with code 2 when a step command fails, so pipelines can gate on results without parsing output. `casemanager watch <runId>` blocks until a run completes (however it was marked) and prints its summary as JSON (exit 2 on `--timeout`) - handy for scripts and background agents waiting on a human-driven run.
 - **MCP server for agents** - `casemanager-mcp` exposes the same operations as 14 tools (create cases, create runs, check preconditions, execute confirmed commands, record results, summarize), and sends a `casemanager/run_completed` notification to the connected client when a run finishes. Register it per project and your coding agent can author and execute tests alongside the code it writes.
 - **Update checks** - `casemanager check-update` asks npm whether a newer version exists and prints the install command if so (it never auto-installs). The TUI shows a passive notice in its top bar; checks are cached daily and fail silently offline. `CASEMANAGER_NO_UPDATE_CHECK=1` silences the TUI notice.
@@ -85,7 +86,7 @@ cd D:\path\to\your-project
 casemanager init
 casemanager case create --title "Login works" --suite auth --tag smoke --precondition "Test user exists" --step "Open the login page" --step "Submit valid credentials"
 casemanager run create --title "First run" --precondition "Staging is deployed"
-casemanager tui
+casemanager tui        # or: casemanager web  (same operations at http://127.0.0.1:3000)
 ```
 
 Commit `.casemanager/` and your test evidence travels with the code.

@@ -73,7 +73,7 @@ function collect(value: string, previous: string[]): string[] {
 const program = new Command();
 program
   .name('casemanager')
-  .description('Console test case / test run manager (committable JSON, CLI + MCP + TUI)')
+  .description('Console test case / test run manager (committable JSON, CLI + MCP + TUI + web)')
   .version(readVersion())
   .option('--project <path>', 'project root containing .casemanager/ (overrides CASEMANAGER_PROJECT and walk-up discovery)');
 
@@ -446,6 +446,20 @@ program
       const c = summary.lastRun.counts;
       console.log(`Last run ${summary.lastRun.runId} [${summary.lastRun.status}]: ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending`);
     }
+  });
+
+program
+  .command('web')
+  .description('Serve the web UI (all TUI operations) on http://127.0.0.1 by default')
+  .option('--port <n>', 'port to listen on (default: 3000; 0 = ephemeral)')
+  .option('--host <addr>', 'interface to bind (default: 127.0.0.1, this machine only)')
+  .action(async (opts: { port?: string; host?: string }) => {
+    const port = opts.port === undefined ? undefined : Number(opts.port);
+    if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
+      throw new Error(`Invalid --port "${opts.port}": expected an integer between 0 and 65535`);
+    }
+    const { serveWeb } = await import('../web/server.js');
+    await serveWeb(getManager(), { port, host: opts.host });
   });
 
 program
