@@ -259,6 +259,129 @@ test('run lock: a concurrent holder blocks the mark, which then succeeds without
   }
 });
 
+test('preconditions: run snapshots case items, edits do not rewrite it, duplicate copies items unchecked (AL-14)', () => {
+  const { manager } = setup();
+  const c = manager.createCase({
+    title: 'Guarded case',
+    preconditions: ['Server is up', { id: 'acct', text: 'Test account exists' }],
+    steps: [{ action: 'Do it', command: `node -e "console.log('guarded ran')"` }],
+  });
+  const run = manager.createRun({ title: 'Guarded run', caseIds: [c.id], preconditions: ['Build 42 deployed', 'Env is staging'] });
+  assert.deepEqual(run.preconditions, [
+    { id: 'p1', text: 'Build 42 deployed' },
+    { id: 'p2', text: 'Env is staging' },
+  ]);
+  assert.deepEqual(run.cases[0]!.preconditions, [
+    { id: 'p1', text: 'Server is up' },
+    { id: 'acct', text: 'Test account exists' },
+  ]);
+
+  manager.setCasePreconditionChecked(run.id, c.id, 'p1', true, { executor: 'tester' });
+  manager.setRunPreconditionChecked(run.id, 'p1', true, { executor: 'tester' });
+  // Editing the case definition must not rewrite the snapshot.
+  manager.updateCase(c.id, { title: 'Guarded case', preconditions: 'Completely different now', steps: [{ action: 'Do other' }] });
+  const reloaded = manager.getRun(run.id);
+  assert.equal(reloaded.cases[0]!.preconditions![0]!.text, 'Server is up');
+
+  const copy = manager.duplicateRun(run.id);
+  assert.deepEqual(copy.cases[0]!.preconditions, reloaded.cases[0]!.preconditions);
+  assert.deepEqual(copy.preconditions, reloaded.preconditions);
+  assert.deepEqual(copy.executions, {});
+  assert.equal(copy.preconditionChecks, undefined);
+});
+
+test('preconditions: checking persists who/when per run and case, unchecking clears, unknown ids throw (AL-14)', () => {
+  const { manager } = setup();
+  const c = manager.createCase({
+    title: 'Checked case',
+    preconditions: ['Server is up'],
+    steps: [{ action: 'Do it' }],
+  });
+  const run = manager.createRun({ caseIds: [c.id], preconditions: ['Build deployed'] });
+
+  const checkedCase = manager.setCasePreconditionChecked(run.id, c.id, 'p1', true, { executor: 'alice' });
+  const caseCheck = checkedCase.executions[c.id]!.preconditions!.p1!;
+  assert.equal(caseCheck.checkedBy, 'alice');
+  assert.ok(caseCheck.checkedAt);
+  // Checking preconditions alone does not mark steps or flip the run status.
+  assert.deepEqual(checkedCase.executions[c.id]!.steps, {});
+  assert.equal(checkedCase.status, 'pending');
+
+  const checkedRun = manager.setRunPreconditionChecked(run.id, 'p1', true, { executor: 'bob' });
+  assert.equal(checkedRun.preconditionChecks!.p1!.checkedBy, 'bob');
+  assert.equal(manager.getRun(run.id).preconditionChecks!.p1!.checkedBy, 'bob');
+  assert.equal(manager.getRun(run.id).executions[c.id]!.preconditions!.p1!.checkedBy, 'alice');
+
+  const unchecked = manager.setRunPreconditionChecked(run.id, 'p1', false);
+  assert.equal(unchecked.preconditionChecks!.p1, undefined);
+  const uncheckedCase = manager.setCasePreconditionChecked(run.id, c.id, 'p1', false);
+  assert.equal(uncheckedCase.executions[c.id]!.preconditions!.p1, undefined);
+
+  assert.throws(() => manager.setCasePreconditionChecked(run.id, c.id, 'nope', true), /does not exist/);
+  assert.throws(() => manager.setRunPreconditionChecked(run.id, 'nope', true), /does not exist/);
+  assert.throws(() => manager.setCasePreconditionChecked(run.id, 'other-case', 'p1', true), /not part of run/);
+  assert.throws(
+    () => manager.createRun({ caseIds: [c.id], preconditions: [{ id: 'p1', text: 'a' }, { id: 'p1', text: 'b' }] }),
+    /Duplicate precondition id/,
+  );
+});
+
+test('preconditions: step commands are gated until checked, manual marking is not, case reset clears checks (AL-14)', async () => {
+  const { manager } = setup();
+  const c = manager.createCase({
+    title: 'Command gate case',
+    preconditions: ['Server is up'],
+    steps: [
+      { action: 'Manual step' },
+      { action: 'Command step', command: `node -e "console.log('gate ran')"` },
+    ],
+  });
+  const run = manager.createRun({ caseIds: [c.id], preconditions: ['Build deployed'] });
+
+  // Manual marking works with unchecked preconditions (commands-only gate).
+  const marked = manager.recordStepResult(run.id, c.id, 's1', 'passed');
+  assert.equal(marked.executions[c.id]!.steps.s1!.status, 'passed');
+
+  // Neither preview nor confirmed execution runs while anything is unchecked.
+  await assert.rejects(() => manager.runStepCommand(run.id, c.id, 's2', { confirm: false }), /unchecked precondition/);
+  await assert.rejects(() => manager.runStepCommand(run.id, c.id, 's2', { confirm: true }), /Server is up/);
+  assert.equal(manager.getRun(run.id).executions[c.id]!.steps.s2, undefined);
+
+  // Case checked but run-level still unchecked: still gated, naming the run item.
+  manager.setCasePreconditionChecked(run.id, c.id, 'p1', true);
+  await assert.rejects(() => manager.runStepCommand(run.id, c.id, 's2', { confirm: true }), /Build deployed/);
+
+  manager.setRunPreconditionChecked(run.id, 'p1', true);
+  const done = await manager.runStepCommand(run.id, c.id, 's2', { confirm: true });
+  assert.equal(done.requiresConfirmation, false);
+
+  // A whole-case reset clears the case checks (and steps), so commands gate again.
+  manager.recordCaseResult(run.id, c.id, 'pending');
+  // Run-level check survives a case reset; the case item is what blocks now.
+  await assert.rejects(() => manager.runStepCommand(run.id, c.id, 's2', { confirm: true }), /Server is up/);
+});
+
+test('preconditions: an old run file without precondition fields still loads and runs commands (AL-14)', async () => {
+  const { dir, manager } = setup();
+  const c = manager.createCase({
+    title: 'Old run case',
+    preconditions: ['Server is up'],
+    steps: [{ action: 'Echo', command: `node -e "console.log('old ran')"` }],
+  });
+  const run = manager.createRun({ caseIds: [c.id] });
+  const path = join(dir, '.casemanager', 'runs', `${run.id}.json`);
+  const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  delete raw.preconditions;
+  delete raw.preconditionChecks;
+  for (const snap of raw.cases as Record<string, unknown>[]) delete snap.preconditions;
+  writeFileSync(path, JSON.stringify(raw, null, 2), 'utf8');
+
+  const reloaded = manager.getRun(run.id);
+  assert.equal(reloaded.cases[0]!.preconditions, undefined);
+  const done = await manager.runStepCommand(run.id, c.id, 's1', { confirm: true });
+  assert.equal(done.requiresConfirmation, false);
+});
+
 test('waitForRunCompletion resolves when the last mark lands during the wait, and times out cleanly', async () => {
   const { manager, c1, c2 } = setup();
   const run = manager.createRun({ caseIds: [c1.id, c2.id] });

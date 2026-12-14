@@ -245,6 +245,92 @@ test('CLI: check-update against a stub registry proposes the install command', a
   }
 });
 
+test('CLI: precondition checklists gate execute; check-precondition checks/unchecks run and case items (AL-14)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-cli-pre-'));
+  assert.equal(runCli(['--project', dir, 'init'], dir).status, 0);
+  const caseFile = join(dir, 'guarded.json');
+  writeFileSync(
+    caseFile,
+    JSON.stringify({
+      title: 'Guarded CLI case',
+      suite: 'cli',
+      preconditions: ['Server is up'],
+      steps: [
+        { action: 'Manual first' },
+        { action: 'Run echo', command: `node -e "console.log('guarded-ok')"` },
+      ],
+    }),
+    'utf8',
+  );
+  assert.equal(runCli(['--project', dir, 'case', 'create', '--file', caseFile], dir).status, 0);
+
+  let res = runCli(
+    ['--project', dir, 'run', 'create', '--suite', 'cli', '--title', 'Guarded run', '--precondition', 'Build deployed', '--precondition', 'Staging env', '--json'],
+    dir,
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const run = JSON.parse(res.stdout) as {
+    id: string;
+    preconditions: Array<{ id: string; text: string }>;
+    cases: Array<{ preconditions?: Array<{ id: string; text: string }> }>;
+  };
+  assert.deepEqual(run.preconditions, [
+    { id: 'p1', text: 'Build deployed' },
+    { id: 'p2', text: 'Staging env' },
+  ]);
+  assert.deepEqual(run.cases[0]!.preconditions, [{ id: 'p1', text: 'Server is up' }]);
+  const runId = run.id;
+
+  res = runCli(['--project', dir, 'run', 'show', runId], dir);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /\[ \] p1 Build deployed/);
+  assert.match(res.stdout, /preconditions 0\/1 checked/);
+
+  // Execute is gated while anything is unchecked (exit 1 with the blocker named).
+  res = runCli(['--project', dir, 'execute', runId, 'guarded-cli-case', 's2', '--yes'], dir);
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /unchecked precondition/);
+  assert.match(res.stderr, /Build deployed/);
+  assert.match(res.stderr, /Server is up/);
+
+  // Manual marking still works unchecked (commands-only gate).
+  res = runCli(['--project', dir, 'mark', runId, 'guarded-cli-case', 's1', '--status', 'passed'], dir);
+  assert.equal(res.status, 0, res.stderr);
+
+  // Checking only the run level is not enough, and vice versa.
+  res = runCli(['--project', dir, 'check-precondition', runId, 'p1', '--executor', 'alice'], dir);
+  assert.equal(res.status, 0, res.stderr);
+  res = runCli(['--project', dir, 'execute', runId, 'guarded-cli-case', 's2', '--yes'], dir);
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /Staging env/);
+
+  assert.equal(runCli(['--project', dir, 'check-precondition', runId, 'p2', '--executor', 'alice'], dir).status, 0);
+  res = runCli(['--project', dir, 'check-precondition', runId, 'p1', '--case', 'guarded-cli-case', '--executor', 'bob'], dir);
+  assert.equal(res.status, 0, res.stderr);
+
+  res = runCli(['--project', dir, 'execute', runId, 'guarded-cli-case', 's2', '--yes'], dir);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /guarded-ok/);
+
+  const shown = JSON.parse(runCli(['--project', dir, 'run', 'show', runId, '--json'], dir).stdout) as {
+    preconditionChecks: Record<string, { checkedBy: string }>;
+    cases: Array<{ execution: { preconditions: Record<string, { checkedBy: string }> } | null }>;
+  };
+  assert.equal(shown.preconditionChecks['p1']!.checkedBy, 'alice');
+  assert.equal(shown.cases[0]!.execution!.preconditions['p1']!.checkedBy, 'bob');
+
+  // Unchecking the run item gates commands again.
+  res = runCli(['--project', dir, 'check-precondition', runId, 'p1', '--uncheck'], dir);
+  assert.equal(res.status, 0, res.stderr);
+  res = runCli(['--project', dir, 'execute', runId, 'guarded-cli-case', 's2', '--yes'], dir);
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /Build deployed/);
+
+  res = runCli(['--project', dir, 'check-precondition', runId, 'p99'], dir);
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /does not exist/);
+});
+
 test('CLI: watch --timeout exits 2 without completing', async () => {
   const dir = setupProject();
   const created = runCli(['--project', dir, 'run', 'create', '--suite', 'cli', '--json'], dir);

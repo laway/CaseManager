@@ -67,6 +67,55 @@ function readJson(path: string): unknown {
   }
 }
 
+/**
+ * Legacy precondition forms in stored files (AL-14): a free-text string or a
+ * plain string list becomes {id, text} items on load, so old case/run files
+ * stay readable under schemaVersion 1. The stored schema stays strict items;
+ * saving a case later writes the migrated list form. Mutates the freshly
+ * parsed JSON object; unrecognized shapes are left for the schema to reject.
+ */
+function normalizeStoredPreconditions(holder: Record<string, unknown>, path: string): void {
+  if (!('preconditions' in holder)) return;
+  const raw = holder.preconditions;
+  if (typeof raw === 'string') {
+    if (raw) holder.preconditions = [{ id: 'p1', text: raw }];
+    else delete holder.preconditions;
+    return;
+  }
+  if (!Array.isArray(raw)) return;
+  if (raw.length === 0) {
+    delete holder.preconditions;
+    return;
+  }
+  const seen = new Set<string>();
+  holder.preconditions = raw.map((item, index) => {
+    let out: unknown = item;
+    if (typeof item === 'string') {
+      out = { id: `p${index + 1}`, text: item };
+    } else if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      out = { id: typeof obj.id === 'string' && obj.id ? obj.id : `p${index + 1}`, text: obj.text };
+    }
+    const id = (out as { id?: unknown } | null)?.id;
+    if (typeof id === 'string') {
+      if (seen.has(id)) throw new Error(`Duplicate precondition id "${id}" in ${path}`);
+      seen.add(id);
+    }
+    return out;
+  });
+}
+
+function normalizeRunPreconditions(raw: Record<string, unknown>, path: string): void {
+  normalizeStoredPreconditions(raw, path);
+  if (Array.isArray(raw.cases)) {
+    for (const snap of raw.cases) {
+      if (snap !== null && typeof snap === 'object' && !Array.isArray(snap)) {
+        normalizeStoredPreconditions(snap as Record<string, unknown>, path);
+      }
+    }
+  }
+}
+
 function checkVersion(value: { schemaVersion?: unknown }, path: string): void {
   if (value.schemaVersion !== 1) {
     throw new Error(`Unsupported schemaVersion ${JSON.stringify(value.schemaVersion)} in ${path} (this tool supports version 1)`);
@@ -109,8 +158,9 @@ export class JsonStore {
 
   loadCases(): TestCase[] {
     return this.listJsonFiles(this.casesDir).map((path) => {
-      const raw = readJson(path) as { schemaVersion?: unknown };
+      const raw = readJson(path) as { schemaVersion?: unknown } & Record<string, unknown>;
       checkVersion(raw, path);
+      normalizeStoredPreconditions(raw, path);
       const parsed = TestCaseSchema.safeParse(raw);
       if (!parsed.success) throw new Error(`Invalid test case in ${path}: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
       return parsed.data;
@@ -121,8 +171,9 @@ export class JsonStore {
     assertValidId(id, 'case id');
     const path = join(this.casesDir, `${id}.json`);
     if (!existsSync(path)) throw new Error(`Test case "${id}" not found in ${this.casesDir}`);
-    const raw = readJson(path) as { schemaVersion?: unknown };
+    const raw = readJson(path) as { schemaVersion?: unknown } & Record<string, unknown>;
     checkVersion(raw, path);
+    normalizeStoredPreconditions(raw, path);
     const parsed = TestCaseSchema.safeParse(raw);
     if (!parsed.success) throw new Error(`Invalid test case in ${path}: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
     return parsed.data;
@@ -147,8 +198,9 @@ export class JsonStore {
   loadRuns(): TestRun[] {
     return this.listJsonFiles(this.runsDir)
       .map((path) => {
-        const raw = readJson(path) as { schemaVersion?: unknown };
+        const raw = readJson(path) as { schemaVersion?: unknown } & Record<string, unknown>;
         checkVersion(raw, path);
+        normalizeRunPreconditions(raw, path);
         const parsed = RunSchema.safeParse(raw);
         if (!parsed.success) throw new Error(`Invalid run in ${path}: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
         return parsed.data;
@@ -160,8 +212,9 @@ export class JsonStore {
     assertValidId(id, 'run id');
     const path = join(this.runsDir, `${id}.json`);
     if (!existsSync(path)) throw new Error(`Run "${id}" not found in ${this.runsDir}`);
-    const raw = readJson(path) as { schemaVersion?: unknown };
+    const raw = readJson(path) as { schemaVersion?: unknown } & Record<string, unknown>;
     checkVersion(raw, path);
+    normalizeRunPreconditions(raw, path);
     const parsed = RunSchema.safeParse(raw);
     if (!parsed.success) throw new Error(`Invalid run in ${path}: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
     return parsed.data;

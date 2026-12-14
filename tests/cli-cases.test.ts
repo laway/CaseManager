@@ -75,6 +75,45 @@ test('CLI: case create from stdin and from flags', () => {
   assert.deepEqual(created.steps.map((s) => s.id), ['s1', 's2']);
 });
 
+test('CLI: repeatable --precondition creates a checklist; legacy file string becomes one item (AL-14)', () => {
+  const dir = tempDir();
+  assert.equal(runCli(['--project', dir, 'init'], dir).status, 0);
+
+  let res = runCli(
+    [
+      '--project', dir, 'case', 'create',
+      '--title', 'Precondition flags case',
+      '--precondition', 'Server is up',
+      '--precondition', 'User is logged in',
+      '--step', 'Do it',
+      '--json',
+    ],
+    dir,
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const created = JSON.parse(res.stdout) as { id: string; preconditions: Array<{ id: string; text: string }> };
+  assert.deepEqual(created.preconditions, [
+    { id: 'p1', text: 'Server is up' },
+    { id: 'p2', text: 'User is logged in' },
+  ]);
+
+  res = runCli(['--project', dir, 'case', 'show', created.id], dir);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /Preconditions:/);
+  assert.match(res.stdout, /p1.*Server is up/);
+  assert.match(res.stdout, /p2.*User is logged in/);
+
+  const legacyFile = join(dir, 'legacy.json');
+  writeFileSync(
+    legacyFile,
+    JSON.stringify({ title: 'Legacy file case', preconditions: 'Node is on PATH', steps: [{ action: 'A' }] }),
+    'utf8',
+  );
+  res = runCli(['--project', dir, 'case', 'create', '--file', legacyFile, '--json'], dir);
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual((JSON.parse(res.stdout) as { preconditions: unknown }).preconditions, [{ id: 'p1', text: 'Node is on PATH' }]);
+});
+
 test('CLI: --version prints a semver', () => {
   const dir = tempDir();
   const res = runCli(['--version'], dir);

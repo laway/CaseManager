@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "demo-command-step-gated-by-preconditions",
+  "title": "Demo: command step gated by preconditions",
+  "suite": "demo",
+  "tags": [
+    "manual",
+    "preconditions"
+  ],
+  "preconditions": [
+    {
+      "id": "server",
+      "text": "Demo server is reachable"
+    },
+    {
+      "id": "p2",
+      "text": "Test account is signed in"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "action": "Confirm the workspace folder is visible",
+      "expected": "The .casemanager folder is visible"
+    },
+    {
+      "id": "s2",
+      "action": "Run the demo command step",
+      "expected": "Output contains: precondition demo ran",
+      "command": "node -e \"console.log('precondition demo ran')\""
+    }
+  ],
+  "createdAt": "2026-12-14T14:52:32.897Z",
+  "updatedAt": "2026-12-14T14:52:32.897Z"
+}

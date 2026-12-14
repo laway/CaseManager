@@ -121,6 +121,7 @@ test('MCP server over stdio: initialize, tools/list, and a full case-run-mark lo
       'record_step_result',
       'record_case_result',
       'run_step_command',
+      'set_precondition_checked',
       'finish_run',
     ]) {
       assert.ok(tools.includes(expected), `tools/list must include ${expected}`);
@@ -241,6 +242,68 @@ test('MCP server starts when launched through a junction/symlink path (npm link 
     const listRes = await client.request('tools/list', {});
     const tools = (listRes.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
     assert.ok(tools.includes('list_cases'));
+  } finally {
+    client.close();
+  }
+});
+
+test('MCP precondition checklists: create with items, command gated until set_precondition_checked (AL-14)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-mcp-pre-'));
+  const init = spawn(process.execPath, [cliJs, '--project', dir, 'init'], { encoding: 'utf8' });
+  await new Promise<void>((resolvePromise, reject) => {
+    init.on('exit', (code) => (code === 0 ? resolvePromise() : reject(new Error(`cli init exited ${code}`))));
+  });
+
+  const client = new McpClient(dir);
+  try {
+    const initRes = await client.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'casemanager-test', version: '0' },
+    });
+    assert.ok(initRes.result);
+    client.notify('notifications/initialized');
+
+    const created = (await client.callTool('create_case', {
+      title: 'MCP guarded case',
+      suite: 'mcp',
+      preconditions: ['Server is up'],
+      steps: [{ action: 'Run it', command: `node -e "console.log('mcp-guarded-ran')"` }],
+    })) as { id: string; preconditions: Array<{ id: string; text: string }> };
+    assert.deepEqual(created.preconditions, [{ id: 'p1', text: 'Server is up' }]);
+
+    const run = (await client.callTool('create_run', {
+      title: 'MCP guarded run',
+      caseIds: ['mcp-guarded-case'],
+      preconditions: ['Build deployed'],
+    })) as { id: string; preconditions: Array<{ id: string; text: string }> };
+    assert.deepEqual(run.preconditions, [{ id: 'p1', text: 'Build deployed' }]);
+
+    await assert.rejects(
+      () => client.callTool('run_step_command', { runId: run.id, caseId: 'mcp-guarded-case', stepId: 's1', confirm: true }),
+      /unchecked precondition/,
+    );
+
+    const afterCaseCheck = (await client.callTool('set_precondition_checked', {
+      runId: run.id,
+      caseId: 'mcp-guarded-case',
+      preconditionId: 'p1',
+      checked: true,
+      executor: 'mcp-test',
+    })) as { executions: Record<string, { preconditions: Record<string, { checkedBy: string }> }> };
+    assert.equal(afterCaseCheck.executions['mcp-guarded-case']!.preconditions['p1']!.checkedBy, 'mcp-test');
+
+    // Run-level item still unchecked: commands stay gated.
+    await assert.rejects(
+      () => client.callTool('run_step_command', { runId: run.id, caseId: 'mcp-guarded-case', stepId: 's1', confirm: true }),
+      /Build deployed/,
+    );
+
+    await client.callTool('set_precondition_checked', { runId: run.id, preconditionId: 'p1', checked: true, executor: 'mcp-test' });
+    const ran = (await client.callTool('run_step_command', { runId: run.id, caseId: 'mcp-guarded-case', stepId: 's1', confirm: true })) as {
+      commandRun: { output: string };
+    };
+    assert.match(ran.commandRun.output, /mcp-guarded-ran/);
   } finally {
     client.close();
   }

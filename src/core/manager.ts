@@ -8,10 +8,13 @@ import {
   DEFAULT_CONFIG,
   SCHEMA_VERSION,
   TERMINAL_STATUSES,
+  normalizePreconditions,
   type CaseExecution,
   type CaseStep,
   type CaseStepInput,
   type CommandRun,
+  type PreconditionInput,
+  type PreconditionItem,
   type ProjectConfig,
   type RunCaseSnapshot,
   type Status,
@@ -92,6 +95,34 @@ export function summarizeRun(run: TestRun): RunSummary {
     counts[deriveCaseStatus(snap.steps, run.executions[snap.caseId])] += 1;
   }
   return { runId: run.id, title: run.title, status: run.status, totalCases: run.cases.length, counts };
+}
+
+export interface PreconditionBlocker {
+  scope: 'run' | 'case';
+  caseId?: string;
+  item: PreconditionItem;
+}
+
+/** Run-level precondition items not yet checked in this run (AL-14). */
+export function uncheckedRunPreconditions(run: TestRun): PreconditionItem[] {
+  return (run.preconditions ?? []).filter((p) => !run.preconditionChecks?.[p.id]);
+}
+
+/**
+ * Everything that must be checked before a step command of this case may run:
+ * the run-level setup checklist plus this case's snapshot preconditions.
+ * Manual marking is not gated (AL-14 decision: commands only).
+ */
+export function preconditionBlockers(run: TestRun, caseId: string): PreconditionBlocker[] {
+  const snap = run.cases.find((c) => c.caseId === caseId);
+  if (!snap) throw new Error(`Case "${caseId}" is not part of run "${run.id}"`);
+  const execution = run.executions[caseId];
+  return [
+    ...uncheckedRunPreconditions(run).map((item): PreconditionBlocker => ({ scope: 'run', item })),
+    ...(snap.preconditions ?? [])
+      .filter((p) => !execution?.preconditions?.[p.id])
+      .map((item): PreconditionBlocker => ({ scope: 'case', caseId, item })),
+  ];
 }
 
 function refreshRunStatus(run: TestRun): void {
@@ -256,13 +287,14 @@ export class CaseManager {
       id = uniqueSlug(slugify(parsed.title), taken);
     }
     const at = nowIso();
+    const preconditions = normalizePreconditions(parsed.preconditions);
     const testCase: TestCase = {
       schemaVersion: SCHEMA_VERSION,
       id,
       title: parsed.title,
       suite: parsed.suite,
       tags: [...parsed.tags],
-      ...(parsed.preconditions !== undefined ? { preconditions: parsed.preconditions } : {}),
+      ...(preconditions ? { preconditions } : {}),
       steps: withStepIds(parsed.steps),
       createdAt: at,
       updatedAt: at,
@@ -281,7 +313,7 @@ export class CaseManager {
       if (filter.suite !== undefined && c.suite !== filter.suite) return false;
       if (filter.tag !== undefined && !c.tags.includes(filter.tag)) return false;
       if (search) {
-        const haystack = `${c.id} ${c.title} ${c.suite} ${c.tags.join(' ')} ${c.steps.map((s) => s.action).join(' ')}`.toLowerCase();
+        const haystack = `${c.id} ${c.title} ${c.suite} ${c.tags.join(' ')} ${(c.preconditions ?? []).map((p) => p.text).join(' ')} ${c.steps.map((s) => s.action).join(' ')}`.toLowerCase();
         if (!haystack.includes(search)) return false;
       }
       return true;
@@ -300,13 +332,14 @@ export class CaseManager {
     if (parsed.id !== undefined && parsed.id !== id) {
       throw new Error(`Case id is immutable: update targets "${id}" but the input says "${parsed.id}"`);
     }
+    const preconditions = normalizePreconditions(parsed.preconditions);
     const updated: TestCase = {
       schemaVersion: SCHEMA_VERSION,
       id: existing.id,
       title: parsed.title,
       suite: parsed.suite,
       tags: [...parsed.tags],
-      ...(parsed.preconditions !== undefined ? { preconditions: parsed.preconditions } : {}),
+      ...(preconditions ? { preconditions } : {}),
       steps: withStepIds(parsed.steps),
       createdAt: existing.createdAt,
       updatedAt: nowIso(),
@@ -319,7 +352,7 @@ export class CaseManager {
     this.store.deleteCase(id);
   }
 
-  createRun(opts: { title?: string; caseIds?: string[]; suite?: string; tags?: string[] } = {}): TestRun {
+  createRun(opts: { title?: string; caseIds?: string[]; suite?: string; tags?: string[]; preconditions?: PreconditionInput } = {}): TestRun {
     let selected: TestCase[];
     if (opts.caseIds && opts.caseIds.length > 0) {
       const seen = new Set<string>();
@@ -342,6 +375,7 @@ export class CaseManager {
     let runId = makeRunId();
     for (let attempt = 0; attempt < 5 && this.store.runExists(runId); attempt += 1) runId = makeRunId();
     const at = nowIso();
+    const runPreconditions = normalizePreconditions(opts.preconditions);
     const run: TestRun = {
       schemaVersion: SCHEMA_VERSION,
       id: runId,
@@ -350,11 +384,13 @@ export class CaseManager {
       createdAt: at,
       finishedAt: null,
       baseCommit: currentGitSha(this.projectRoot),
+      ...(runPreconditions ? { preconditions: runPreconditions } : {}),
       cases: selected.map((c): RunCaseSnapshot => ({
         caseId: c.id,
         titleSnapshot: c.title,
         suite: c.suite,
         tags: [...c.tags],
+        ...(c.preconditions ? { preconditions: c.preconditions.map((p) => ({ ...p })) } : {}),
         steps: c.steps.map((s) => ({ ...s })),
       })),
       executions: {},
@@ -376,11 +412,13 @@ export class CaseManager {
       createdAt: at,
       finishedAt: null,
       baseCommit: currentGitSha(this.projectRoot),
+      ...(source.preconditions ? { preconditions: source.preconditions.map((p) => ({ ...p })) } : {}),
       cases: source.cases.map((snap) => ({
         caseId: snap.caseId,
         titleSnapshot: snap.titleSnapshot,
         suite: snap.suite,
         tags: [...snap.tags],
+        ...(snap.preconditions ? { preconditions: snap.preconditions.map((p) => ({ ...p })) } : {}),
         steps: snap.steps.map((s) => ({ ...s })),
       })),
       executions: {},
@@ -411,6 +449,64 @@ export class CaseManager {
       run.executions[caseId] = execution;
     }
     return execution;
+  }
+
+  /**
+   * Check or uncheck a case precondition in a run (AL-14). Recorded on the
+   * case execution keyed by precondition id, with who/when. Step commands
+   * are gated on these checks; manual marking is not.
+   */
+  setCasePreconditionChecked(
+    runId: string,
+    caseId: string,
+    preconditionId: string,
+    checked: boolean,
+    opts: { executor?: string } = {},
+  ): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      const snap = this.snapshotCase(run, caseId);
+      if (!(snap.preconditions ?? []).some((p) => p.id === preconditionId)) {
+        throw new Error(`Precondition "${preconditionId}" does not exist in case "${caseId}" of run "${run.id}"`);
+      }
+      if (checked) {
+        const execution = this.ensureExecution(run, caseId);
+        execution.preconditions ??= {};
+        execution.preconditions[preconditionId] = {
+          checkedBy: opts.executor ?? execution.executor ?? '',
+          checkedAt: nowIso(),
+        };
+      } else if (run.executions[caseId]?.preconditions) {
+        delete run.executions[caseId]!.preconditions![preconditionId];
+      }
+      refreshRunStatus(run);
+      this.store.saveRun(run);
+      return run;
+    });
+  }
+
+  /** Check or uncheck a run-level precondition (AL-14), recorded on the run keyed by precondition id. */
+  setRunPreconditionChecked(
+    runId: string,
+    preconditionId: string,
+    checked: boolean,
+    opts: { executor?: string } = {},
+  ): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      if (!(run.preconditions ?? []).some((p) => p.id === preconditionId)) {
+        throw new Error(`Precondition "${preconditionId}" does not exist in run "${run.id}" (run-level)`);
+      }
+      if (checked) {
+        run.preconditionChecks ??= {};
+        run.preconditionChecks[preconditionId] = { checkedBy: opts.executor ?? '', checkedAt: nowIso() };
+      } else if (run.preconditionChecks) {
+        delete run.preconditionChecks[preconditionId];
+      }
+      refreshRunStatus(run);
+      this.store.saveRun(run);
+      return run;
+    });
   }
 
   recordStepResult(
@@ -622,6 +718,19 @@ export class CaseManager {
     const step = snap.steps.find((s) => s.id === stepId);
     if (!step) throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
     if (!step.command) throw new Error(`Step "${stepId}" of case "${caseId}" has no command to run`);
+    // AL-14 gate (commands only): a step command - preview included, so CLI
+    // callers fail before prompting - runs only once the run-level and this
+    // case's preconditions are checked in this run.
+    const blockers = preconditionBlockers(run, caseId);
+    if (blockers.length > 0) {
+      const list = blockers
+        .map((b) => `"${b.item.text}" (${b.scope === 'run' ? 'run-level' : `case ${caseId}`})`)
+        .join('; ');
+      throw new Error(
+        `Cannot run command for step "${stepId}" of case "${caseId}": unchecked precondition(s): ${list}. ` +
+          'Check them off first (CLI: casemanager check-precondition; TUI: Space; MCP: set_precondition_checked).',
+      );
+    }
     if (!opts.confirm) {
       return { requiresConfirmation: true, command: step.command, caseId, stepId };
     }

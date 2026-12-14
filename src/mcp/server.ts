@@ -23,6 +23,21 @@ const statusSchema = z
   .enum(['passed', 'failed', 'blocked', 'skipped', 'pending'])
   .describe('Step/case result. pending resets the step/case back to unmarked. Exit codes never set this automatically');
 
+const preconditionInputSchema = z
+  .union([
+    z.string().min(1).describe('Legacy single free-text precondition (stored as one checklist item)'),
+    z.array(
+      z.union([
+        z.string().min(1).describe('One precondition setup item (ids p1, p2, ... are assigned)'),
+        z.object({
+          id: z.string().min(1).optional().describe('Stable precondition id within the case/run (assigned p1, p2, ... when omitted)'),
+          text: z.string().min(1).describe('The setup item to check off before step commands run'),
+        }),
+      ]),
+    ),
+  ])
+  .describe('Precondition checklist: a legacy string, plain texts, or {id?, text} items');
+
 function detailedRun(run: TestRun) {
   return {
     ...run,
@@ -144,7 +159,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
         title: z.string().min(1),
         suite: z.string().min(1).optional(),
         tags: z.array(z.string()).optional(),
-        preconditions: z.string().optional(),
+        preconditions: preconditionInputSchema.optional(),
         steps: z.array(stepInputSchema).min(1),
       }),
     },
@@ -160,7 +175,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
         title: z.string().min(1),
         suite: z.string().min(1).optional(),
         tags: z.array(z.string()).optional(),
-        preconditions: z.string().optional(),
+        preconditions: preconditionInputSchema.optional(),
         steps: z.array(stepInputSchema).min(1),
       }),
     },
@@ -184,12 +199,13 @@ export function createMcpServer(manager: CaseManager): McpServer {
   server.registerTool(
     'create_run',
     {
-      description: `${scope} Create a test run from explicit caseIds, or from suite/tags filters, or all cases by default. Steps are snapshotted into the run.`,
+      description: `${scope} Create a test run from explicit caseIds, or from suite/tags filters, or all cases by default. Steps and case preconditions are snapshotted into the run; preconditions optionally captures a run-level setup checklist.`,
       inputSchema: z.object({
         title: z.string().optional(),
         caseIds: z.array(z.string()).optional(),
         suite: z.string().optional(),
         tags: z.array(z.string()).optional(),
+        preconditions: preconditionInputSchema.optional(),
       }),
     },
     async (args) => textResult(manager.createRun(args)),
@@ -255,7 +271,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
   server.registerTool(
     'run_step_command',
     {
-      description: `${scope} Run a step's shell command in the project root and store the captured (truncated) output, exit code and duration on the step execution. The step status is NOT changed automatically. Requires confirm: true - without it, returns the command preview and runs nothing.`,
+      description: `${scope} Run a step's shell command in the project root and store the captured (truncated) output, exit code and duration on the step execution. The step status is NOT changed automatically. Requires confirm: true - without it, returns the command preview and runs nothing. Refuses while run-level or this case's preconditions are unchecked in the run (check them with set_precondition_checked first); manual marking is not gated.`,
       inputSchema: z.object({
         runId: z.string().min(1),
         caseId: z.string().min(1),
@@ -271,6 +287,26 @@ export function createMcpServer(manager: CaseManager): McpServer {
       }
       return textResult({ requiresConfirmation: false, commandRun: outcome.commandRun, run: detailedRun(outcome.run) });
     },
+  );
+
+  server.registerTool(
+    'set_precondition_checked',
+    {
+      description: `${scope} Check or uncheck a precondition in a run. Omit caseId for a run-level precondition, pass caseId for a case-level precondition of that case in the run. Step commands refuse until run-level and the case's preconditions are checked; manual marking (record_step_result / record_case_result) is not gated.`,
+      inputSchema: z.object({
+        runId: z.string().min(1),
+        caseId: z.string().optional().describe('Case in the run whose precondition this is; omit for a run-level precondition'),
+        preconditionId: z.string().min(1).describe('Precondition id (p1, p2, ... or a custom id from creation)'),
+        checked: z.boolean().describe('true to check it off, false to clear the check'),
+        executor: z.string().optional().describe('Who is checking it (stored on the check record)'),
+      }),
+    },
+    async ({ runId, caseId, preconditionId, checked, executor }) =>
+      textResult(
+        caseId
+          ? manager.setCasePreconditionChecked(runId, caseId, preconditionId, checked, { executor })
+          : manager.setRunPreconditionChecked(runId, preconditionId, checked, { executor }),
+      ),
   );
 
   server.registerTool(

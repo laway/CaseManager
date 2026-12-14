@@ -119,7 +119,7 @@ OpenCode (`opencode.json` in the project root, current `mcp.servers` format):
 
 The `cmd /c` wrapper is needed on Windows because the globally installed `casemanager-mcp` is a `.cmd` shim; on macOS/Linux use `["casemanager-mcp", "--project", "..."]` directly. (The older flat `"mcp": { "casemanager": ... }` form is deprecated in OpenCode v2 - use the nested `servers` form above.)
 
-Verify in your MCP client: the `casemanager` server connects and lists 13 tools (`list_cases`, `create_run`, `run_step_command`, ...). From a terminal, `opencode mcp list` should show `casemanager connected`. If the agent reports an empty project, its `--project` path is wrong. While connected, the server also sends a `casemanager/run_completed` notification when a run completes by any route (its own tools, the CLI, or the TUI) - whether your client surfaces that to the model automatically depends on the client.
+Verify in your MCP client: the `casemanager` server connects and lists 14 tools (`list_cases`, `create_run`, `run_step_command`, `set_precondition_checked`, ...). From a terminal, `opencode mcp list` should show `casemanager connected`. If the agent reports an empty project, its `--project` path is wrong. While connected, the server also sends a `casemanager/run_completed` notification when a run completes by any route (its own tools, the CLI, or the TUI) - whether your client surfaces that to the model automatically depends on the client.
 
 **Setup is done.** The rest is the everyday loop.
 
@@ -162,6 +162,8 @@ casemanager run create --title "First run"
 
 Or select a subset: `--suite auth`, `--tag smoke`, or `--case login-works health-endpoint-responds`. Copy the returned run id (e.g. `2026-12-14t103000-x7k2`).
 
+Optionally give the run its own setup checklist (environment, build, account...) with repeatable `--precondition "Build 42 deployed"`. Cases can carry preconditions too - repeatable `--precondition` on `case create`, or a `preconditions` field in the case JSON (a single legacy string, a list of texts, or `{id, text}` items all work). The run snapshots them like steps, so later case edits never rewrite a past run.
+
 ### Step 10. Execute the run - command steps
 
 For each step that has a `command`:
@@ -169,6 +171,8 @@ For each step that has a `command`:
 ```powershell
 casemanager execute <runId> health-endpoint-responds s1
 ```
+
+First, preconditions: step commands refuse to run while any run-level or case precondition is unchecked in the run (the error names them). Check items off with `casemanager check-precondition <runId> <preconditionId>` for run-level items, or add `--case <caseId>` for a case's items (plus `--executor <name>` to record who checked; `--uncheck` clears a check). Manual `mark` results are not gated - only commands are. In the TUI, up/down moves onto the checklist items at the top of the run/case screens and Space ticks them.
 
 It prints the exact command and asks `Run it? [y/N]` - answer `y`. You get the captured output plus `exit=...duration=...ms`, stored in the run file. The exit code does **not** mark the step - you compare output against the step's `expected`, then mark (combine both in one call):
 
@@ -206,7 +210,7 @@ Expected: `[PASS]` tags per case and `Status: completed` with matching counts. A
 casemanager tui
 ```
 
-The TUI is a full-screen app: a top menu switches between **Test Runs** and **Test Cases** (press Tab on a list screen), and the bottom bar always shows the keys for the screen you are on. In Test Cases, Enter views a case definition read-only, `/` filters, and Tab takes you back to Test Runs. In Test Runs: Enter on a run -> Enter on a case -> `r` then `y` runs a command step -> Esc back -> `p`/`f`/`b`/`s` marks the selected step (`f`/`b` ask for a note), `P`/`F` marks the whole case. Inside a run's case list, `p`/`f` pass/fail the highlighted case directly without opening it, and `u` resets it back to pending (in case detail, `u` resets the selected step and `U` the whole case). After any pass/fail mark the cursor advances to the next step or case, so you can work straight down the list. `n` starts a new run, `d` on the runs list duplicates the highlighted run, `?` shows help, `q` quits. Every keypress writes straight to the same JSON files, so CLI, TUI and agent always see one dataset. The TUI also watches those files: changes made by an agent, another CLI, or an editor while it is open are reloaded automatically.
+The TUI is a full-screen app: a top menu switches between **Test Runs** and **Test Cases** (press Tab on a list screen), and the bottom bar always shows the keys for the screen you are on. In Test Cases, Enter views a case definition read-only, `/` filters, and Tab takes you back to Test Runs. In Test Runs: Enter on a run -> Enter on a case -> `r` then `y` runs a command step -> Esc back -> `p`/`f`/`b`/`s` marks the selected step (`f`/`b` ask for a note), `P`/`F` marks the whole case. Inside a run's case list, `p`/`f` pass/fail the highlighted case directly without opening it, and `u` resets it back to pending (in case detail, `u` resets the selected step and `U` the whole case). After any pass/fail mark the cursor advances to the next step or case, so you can work straight down the list. Run setup and case preconditions sit above those lists: up/down crosses onto them and Space checks/unchecks the item under the cursor - step commands (`r`) refuse until all are checked, manual marks do not. `n` starts a new run, `d` on the runs list duplicates the highlighted run, `?` shows help, `q` quits. Every keypress writes straight to the same JSON files, so CLI, TUI and agent always see one dataset. The TUI also watches those files: changes made by an agent, another CLI, or an editor while it is open are reloaded automatically.
 
 Display keys: `t` cycles the theme (dark, light, high-contrast, colourblind-safe, solarized-dark, solarized-light, nord, dracula, catppuccin; statuses carry a shape plus label - `+ [PASS]`, `x [FAIL]`, `! [BLOCK]`, `. [PEND]`, `- [SKIP]` - so colour is never the only signal), `c` cycles compact layout (auto below 100x28 terminals, forced on, forced off), and `w` toggles wrapping of long expected/action text on detail screens. Theme/wrap/compact changes with these keys apply to the current session only; set `tuiTheme`/`tuiWrap`/`tuiCompact` in config.json (Step 4) or `CASEMANAGER_TUI_THEME` to change the defaults. `?` help shows the current display settings.
 

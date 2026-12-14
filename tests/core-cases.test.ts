@@ -117,6 +117,67 @@ test('discovery walks up from a nested directory and --project equivalents win',
   assert.throws(() => CaseManager.open({ cwd: uninitialized }), /\.casemanager\/config\.json|init/);
 });
 
+test('preconditions: legacy string, string list and item list all normalize to {id,text} items (AL-14)', () => {
+  const { manager } = initialized();
+  const legacy = manager.createCase({ ...input, title: 'Legacy string pre', preconditions: 'Node is on PATH' });
+  assert.deepEqual(legacy.preconditions, [{ id: 'p1', text: 'Node is on PATH' }]);
+
+  const list = manager.createCase({ ...input, title: 'String list pre', preconditions: ['Server is up', 'User is logged in'] });
+  assert.deepEqual(list.preconditions, [
+    { id: 'p1', text: 'Server is up' },
+    { id: 'p2', text: 'User is logged in' },
+  ]);
+
+  const items = manager.createCase({
+    ...input,
+    title: 'Item list pre',
+    preconditions: [{ id: 'env', text: 'Staging env' }, { text: 'Seed data loaded' }],
+  });
+  assert.deepEqual(items.preconditions, [
+    { id: 'env', text: 'Staging env' },
+    { id: 'p2', text: 'Seed data loaded' },
+  ]);
+
+  assert.throws(
+    () => manager.createCase({ ...input, title: 'Dup pre', preconditions: [{ id: 'p1', text: 'a' }, { id: 'p1', text: 'b' }] }),
+    /Duplicate precondition id "p1"/,
+  );
+
+  // Case search covers precondition texts too.
+  assert.deepEqual(manager.listCases({ search: 'staging env' }).map((c) => c.id), [items.id]);
+});
+
+test('preconditions: a legacy free-text case file still loads and migrates on update (AL-14)', () => {
+  const { dir, manager } = initialized();
+  const path = join(dir, '.casemanager', 'cases', 'legacy-manual-case.json');
+  writeFileSync(
+    path,
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'legacy-manual-case',
+      title: 'Legacy manual case',
+      suite: 'legacy',
+      tags: [],
+      preconditions: 'A logged-in browser session',
+      steps: [{ id: 's1', action: 'Open settings' }],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }),
+    'utf8',
+  );
+  assert.deepEqual(manager.getCase('legacy-manual-case').preconditions, [{ id: 'p1', text: 'A logged-in browser session' }]);
+
+  const updated = manager.updateCase('legacy-manual-case', {
+    title: 'Legacy manual case',
+    suite: 'legacy',
+    preconditions: 'A logged-in browser session',
+    steps: [{ action: 'Open settings' }],
+  });
+  assert.deepEqual(updated.preconditions, [{ id: 'p1', text: 'A logged-in browser session' }]);
+  const raw = JSON.parse(readFileSync(path, 'utf8')) as { preconditions: unknown };
+  assert.deepEqual(raw.preconditions, [{ id: 'p1', text: 'A logged-in browser session' }]);
+});
+
 test('unsupported schemaVersion in config is rejected clearly', () => {
   const { dir, manager } = initialized();
   const cfgPath = join(dir, '.casemanager', 'config.json');

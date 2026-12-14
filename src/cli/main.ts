@@ -130,7 +130,10 @@ caseCmd
     }
     console.log(`${testCase.id} - ${testCase.title}`);
     console.log(`Suite: ${testCase.suite}${testCase.tags.length ? `  Tags: ${testCase.tags.join(', ')}` : ''}`);
-    if (testCase.preconditions) console.log(`Preconditions: ${testCase.preconditions}`);
+    if (testCase.preconditions?.length) {
+      console.log('Preconditions:');
+      for (const p of testCase.preconditions) console.log(`  - ${p.id}: ${p.text}`);
+    }
     testCase.steps.forEach((s, i) => {
       console.log(`  ${i + 1}. [${s.id}] ${s.action}`);
       if (s.expected) console.log(`     expected: ${s.expected}`);
@@ -145,10 +148,10 @@ caseCmd
   .option('--title <title>', 'case title')
   .option('--suite <name>', 'suite (default: default)')
   .option('--tag <tag>', 'tag (repeatable)', collect, [] as string[])
-  .option('--precondition <text>', 'preconditions text')
+  .option('--precondition <text>', 'precondition setup item (repeatable; each becomes one checkable item)', collect, [] as string[])
   .option('--step <action>', 'step action (repeatable)', collect, [] as string[])
   .option('--json', 'machine-readable output')
-  .action((opts: { file?: string; title?: string; suite?: string; tag: string[]; precondition?: string; step: string[]; json?: boolean }) => {
+  .action((opts: { file?: string; title?: string; suite?: string; tag: string[]; precondition: string[]; step: string[]; json?: boolean }) => {
     const manager = getManager();
     let input: unknown;
     if (opts.file) {
@@ -160,7 +163,7 @@ caseCmd
         title: opts.title,
         ...(opts.suite ? { suite: opts.suite } : {}),
         ...(opts.tag.length ? { tags: opts.tag } : {}),
-        ...(opts.precondition ? { preconditions: opts.precondition } : {}),
+        ...(opts.precondition.length ? { preconditions: opts.precondition } : {}),
         steps: opts.step.map((action) => ({ action })),
       };
     }
@@ -201,13 +204,15 @@ runCmd
   .option('--suite <name>', 'only cases in this suite')
   .option('--tag <tag>', 'only cases carrying this tag (repeatable)', collect, [] as string[])
   .option('--case <id...>', 'explicit case ids (space separated)')
+  .option('--precondition <text>', 'run-level setup precondition (repeatable; step commands stay gated until checked)', collect, [] as string[])
   .option('--json', 'machine-readable output')
-  .action((opts: { title?: string; suite?: string; tag: string[]; case?: string[]; json?: boolean }) => {
+  .action((opts: { title?: string; suite?: string; tag: string[]; case?: string[]; precondition: string[]; json?: boolean }) => {
     const run = getManager().createRun({
       title: opts.title,
       caseIds: opts.case,
       suite: opts.suite,
       tags: opts.tag.length ? opts.tag : undefined,
+      preconditions: opts.precondition.length ? opts.precondition : undefined,
     });
     if (opts.json) console.log(JSON.stringify(run, null, 2));
     else console.log(`Created run ${run.id} - ${run.title} (${run.cases.length} case(s))`);
@@ -259,9 +264,21 @@ runCmd
     const summary = summarizeRun(run);
     console.log(`Run ${run.id} - ${run.title}`);
     console.log(`Status: ${run.status}  Created: ${run.createdAt}${run.finishedAt ? `  Finished: ${run.finishedAt}` : ''}${run.baseCommit ? `  Base commit: ${run.baseCommit}` : ''}`);
+    if (run.preconditions?.length) {
+      console.log('Run setup preconditions:');
+      for (const p of run.preconditions) {
+        const check = run.preconditionChecks?.[p.id];
+        console.log(`  ${check ? '[x]' : '[ ]'} ${p.id} ${p.text}${check ? ` (checked by ${check.checkedBy || '?'} at ${check.checkedAt})` : ''}`);
+      }
+    }
     for (const snap of run.cases) {
       const derived = deriveCaseStatus(snap.steps, run.executions[snap.caseId]);
-      console.log(`  ${statusTag(derived)} ${snap.caseId} - ${snap.titleSnapshot}`);
+      const snapPre = snap.preconditions ?? [];
+      const execution = run.executions[snap.caseId];
+      const preSuffix = snapPre.length
+        ? ` - preconditions ${snapPre.filter((p) => execution?.preconditions?.[p.id]).length}/${snapPre.length} checked`
+        : '';
+      console.log(`  ${statusTag(derived)} ${snap.caseId} - ${snap.titleSnapshot}${preSuffix}`);
     }
     const c = summary.counts;
     console.log(`Summary: ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending (of ${summary.totalCases})`);
@@ -340,6 +357,29 @@ program
       manager.recordCaseResult(runId, caseId, status, { note: opts.note, executor: opts.executor });
       console.log(`Marked case ${caseId} in run ${runId} as ${status} (all steps)`);
     }
+  });
+
+program
+  .command('check-precondition')
+  .argument('<runId>', 'run id')
+  .argument('<preconditionId>', 'precondition id (p1, p2, ... or a custom id from the case/run)')
+  .description('Check a precondition in a run (or clear the check with --uncheck); step commands stay gated until run-level and case preconditions are all checked')
+  .option('--case <caseId>', 'case-level precondition of this case in the run (omit for a run-level precondition)')
+  .option('--uncheck', 'clear the check instead of setting it')
+  .option('--executor <name>', 'who is checking it (stored on the check record)')
+  .option('--json', 'machine-readable output (the updated run, detailed)')
+  .action((runId: string, preconditionId: string, opts: { case?: string; uncheck?: boolean; executor?: string; json?: boolean }) => {
+    const manager = getManager();
+    const checked = opts.uncheck !== true;
+    const updated = opts.case
+      ? manager.setCasePreconditionChecked(runId, opts.case, preconditionId, checked, { executor: opts.executor })
+      : manager.setRunPreconditionChecked(runId, preconditionId, checked, { executor: opts.executor });
+    if (opts.json) {
+      console.log(JSON.stringify(detailedRun(updated), null, 2));
+      return;
+    }
+    const scope = opts.case ? `case precondition ${preconditionId} of ${opts.case}` : `run-level precondition ${preconditionId}`;
+    console.log(`${checked ? 'Checked' : 'Unchecked'} ${scope} in run ${runId}`);
   });
 
 program

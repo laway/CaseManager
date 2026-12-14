@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
-import { CaseManager, deriveCaseStatus, summarizeRun, type RunSummary } from '../core/manager.js';
+import { CaseManager, deriveCaseStatus, preconditionBlockers, summarizeRun, type RunSummary } from '../core/manager.js';
 import { checkForUpdate } from '../core/update.js';
 import type { CommandRun, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
 import {
@@ -47,6 +47,15 @@ function RunStatusTag({ status, theme }: { status: RunStatus; theme: TuiTheme })
 function truncate(text: string, max: number): string {
   const limit = Math.max(10, max);
   return text.length <= limit ? text : `${text.slice(0, limit - 3)}...`;
+}
+
+/** Index of the first unchecked precondition item, or null when all are checked (AL-14). */
+function firstUncheckedPrecondition(
+  items: readonly { id: string }[] | undefined,
+  checks: Record<string, unknown> | undefined,
+): number | null {
+  const idx = (items ?? []).findIndex((p) => !checks?.[p.id]);
+  return idx >= 0 ? idx : null;
 }
 
 function windowRange(selected: number, total: number, size: number): [number, number] {
@@ -123,6 +132,13 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   const [selectedGlobalCaseIdx, setSelectedGlobalCaseIdx] = useState(0);
   const [selectedCaseIdx, setSelectedCaseIdx] = useState(0);
   const [selectedStepIdx, setSelectedStepIdx] = useState(0);
+  // AL-14 precondition cursors: non-null means the cursor sits on that
+  // checklist item instead of a case/step; up/down crosses between the two
+  // lists, Space toggles the item under the cursor.
+  const [selectedRunPreIdx, setSelectedRunPreIdx] = useState<number | null>(() =>
+    firstUncheckedPrecondition(boot.run?.preconditions, boot.run?.preconditionChecks),
+  );
+  const [selectedCasePreIdx, setSelectedCasePreIdx] = useState<number | null>(null);
   const [searchText, setSearchText] = useState('');
   const [searchMode, setSearchMode] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
@@ -263,6 +279,13 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   const currentCase = filteredCases[caseIdx] ?? null;
   const stepIdx = currentCase ? Math.min(selectedStepIdx, Math.max(0, currentCase.steps.length - 1)) : 0;
   const currentStep = currentCase?.steps[stepIdx] ?? null;
+  const runPreCount = run?.preconditions?.length ?? 0;
+  const runPreIdx = selectedRunPreIdx !== null && selectedRunPreIdx < runPreCount ? selectedRunPreIdx : null;
+  const currentRunPrecondition = runPreIdx !== null ? run!.preconditions![runPreIdx]! : null;
+  const casePreCount = currentCase?.preconditions?.length ?? 0;
+  const casePreIdx =
+    selectedCasePreIdx !== null && currentCase && selectedCasePreIdx < casePreCount ? selectedCasePreIdx : null;
+  const currentCasePrecondition = casePreIdx !== null && currentCase ? currentCase.preconditions![casePreIdx]! : null;
 
   function reloadRuns() {
     try {
@@ -297,8 +320,10 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
 
   function openRun(runId: string) {
     try {
-      setRun(manager.getRun(runId));
+      const loaded = manager.getRun(runId);
+      setRun(loaded);
       setSelectedCaseIdx(0);
+      setSelectedRunPreIdx(firstUncheckedPrecondition(loaded.preconditions, loaded.preconditionChecks));
       setScreen('runCases');
       setError(null);
     } catch (err) {
@@ -312,8 +337,33 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       reloadRuns();
       setRun(created);
       setSelectedCaseIdx(0);
+      setSelectedRunPreIdx(firstUncheckedPrecondition(created.preconditions, created.preconditionChecks));
       setSearchText('');
       setScreen('runCases');
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  function toggleRunPrecondition() {
+    if (!run || !currentRunPrecondition) return;
+    try {
+      const checked = !run.preconditionChecks?.[currentRunPrecondition.id];
+      setRun(manager.setRunPreconditionChecked(run.id, currentRunPrecondition.id, checked, { executor }));
+      reloadRuns();
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  function toggleCasePrecondition() {
+    if (!run || !currentCase || !currentCasePrecondition) return;
+    try {
+      const checked = !run.executions[currentCase.caseId]?.preconditions?.[currentCasePrecondition.id];
+      setRun(manager.setCasePreconditionChecked(run.id, currentCase.caseId, currentCasePrecondition.id, checked, { executor }));
+      reloadRuns();
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -399,6 +449,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       if (key.backspace || key.delete) {
         setSearchText((v) => v.slice(0, -1));
         setSelectedCaseIdx(0);
+        setSelectedRunPreIdx(null);
         setSelectedGlobalCaseIdx(0);
         return;
       }
@@ -406,6 +457,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       if (!key.ctrl && !key.meta && input) {
         setSearchText((v) => v + input);
         setSelectedCaseIdx(0);
+        setSelectedRunPreIdx(null);
         setSelectedGlobalCaseIdx(0);
       }
       return;
@@ -472,15 +524,51 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     if (key.upArrow) {
       if (screen === 'runs') setSelectedRunIdx((i) => Math.max(0, Math.min(i, runsList.length - 1) - 1));
       if (screen === 'cases') setSelectedGlobalCaseIdx((i) => Math.max(0, Math.min(i, filteredGlobalCases.length - 1) - 1));
-      if (screen === 'runCases') setSelectedCaseIdx((i) => Math.max(0, Math.min(i, filteredCases.length - 1) - 1));
-      if (screen === 'detail') setSelectedStepIdx((i) => Math.max(0, i - 1));
+      // AL-14: the run/setup list and the case list share one cursor - up from
+      // the first case lands on the last run precondition, and vice versa.
+      if (screen === 'runCases') {
+        if (runPreIdx !== null) {
+          if (runPreIdx > 0) setSelectedRunPreIdx(runPreIdx - 1);
+          else {
+            setSelectedRunPreIdx(null);
+            setSelectedCaseIdx(0);
+          }
+        } else if (caseIdx > 0) setSelectedCaseIdx(caseIdx - 1);
+        else if (runPreCount > 0) setSelectedRunPreIdx(runPreCount - 1);
+      }
+      if (screen === 'detail') {
+        if (casePreIdx !== null) {
+          if (casePreIdx > 0) setSelectedCasePreIdx(casePreIdx - 1);
+          else {
+            setSelectedCasePreIdx(null);
+            setSelectedStepIdx(0);
+          }
+        } else if (stepIdx > 0) setSelectedStepIdx(stepIdx - 1);
+        else if (casePreCount > 0) setSelectedCasePreIdx(casePreCount - 1);
+      }
       return;
     }
     if (key.downArrow) {
       if (screen === 'runs') setSelectedRunIdx((i) => Math.min(Math.max(0, runsList.length - 1), i + 1));
       if (screen === 'cases') setSelectedGlobalCaseIdx((i) => Math.min(Math.max(0, filteredGlobalCases.length - 1), i + 1));
-      if (screen === 'runCases') setSelectedCaseIdx((i) => Math.min(Math.max(0, filteredCases.length - 1), i + 1));
-      if (screen === 'detail' && currentCase) setSelectedStepIdx((i) => Math.min(currentCase.steps.length - 1, i + 1));
+      if (screen === 'runCases') {
+        if (runPreIdx !== null) {
+          if (runPreIdx < runPreCount - 1) setSelectedRunPreIdx(runPreIdx + 1);
+          else {
+            setSelectedRunPreIdx(null);
+            setSelectedCaseIdx(0);
+          }
+        } else setSelectedCaseIdx(Math.min(Math.max(0, filteredCases.length - 1), caseIdx + 1));
+      }
+      if (screen === 'detail' && currentCase) {
+        if (casePreIdx !== null) {
+          if (casePreIdx < casePreCount - 1) setSelectedCasePreIdx(casePreIdx + 1);
+          else {
+            setSelectedCasePreIdx(null);
+            setSelectedStepIdx(0);
+          }
+        } else setSelectedStepIdx(Math.min(currentCase.steps.length - 1, stepIdx + 1));
+      }
       return;
     }
 
@@ -552,6 +640,12 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         setSearchMode(true);
         return;
       }
+      if (input === ' ') {
+        if (currentRunPrecondition) toggleRunPrecondition();
+        return;
+      }
+      // On a run precondition, case keys (p/f/u/enter) do not act.
+      if (currentRunPrecondition) return;
       if (input === 'p') {
         applyMark('case', 'passed');
         return;
@@ -568,6 +662,9 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       }
       if (key.return && currentCase) {
         setSelectedStepIdx(0);
+        setSelectedCasePreIdx(
+          run ? firstUncheckedPrecondition(currentCase.preconditions, run.executions[currentCase.caseId]?.preconditions) : null,
+        );
         setScreen('detail');
       }
       return;
@@ -582,6 +679,12 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         exit();
         return;
       }
+      if (input === ' ') {
+        if (currentCasePrecondition) toggleCasePrecondition();
+        return;
+      }
+      // On a case precondition, step keys (p/f/b/s/r/...) do not act.
+      if (currentCasePrecondition) return;
       if (!currentCase || !currentStep) return;
       if (input === 'p') applyMark('step', 'passed');
       if (input === 's') applyMark('step', 'skipped');
@@ -599,6 +702,16 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       if (input === 'r') {
         if (!currentStep.command) {
           setError(`Step ${currentStep.id} has no command to run - it is a manual step`);
+          return;
+        }
+        // AL-14 commands-only gate, pre-checked so the confirm screen never
+        // promises a run the core would refuse (the core gate still governs).
+        const blockers = preconditionBlockers(run!, currentCase.caseId);
+        if (blockers.length > 0) {
+          const list = blockers
+            .map((b) => `"${b.item.text}" (${b.scope === 'run' ? 'run-level' : `case ${currentCase.caseId}`})`)
+            .join('; ');
+          setError(`Cannot run command: unchecked precondition(s): ${list} - move to the item and press Space to check it`);
           return;
         }
         setPendingConfirm({ kind: 'command' });
@@ -644,9 +757,9 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       case 'caseView':
         return 'esc back - w wrap - t theme - Tab Test Runs - ? help - q quit';
       case 'runCases':
-        return 'enter open - p pass - f fail - u reset - Tab Cases - t theme - esc - q';
+        return 'space setup - enter open - p pass - f fail - u reset - esc/q';
       case 'detail':
-        return 'p/f/b/s mark - u/U reset - P/F case - r run - w wrap - t theme - esc - q';
+        return 'space check pre - p/f/b/s - u/U reset - r run - esc - q';
       case 'confirm':
         return 'y confirm - n/esc cancel';
       case 'output':
@@ -689,12 +802,24 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         <Text color={theme.foreground}>up/down move - enter open/confirm - esc back/cancel - q quit - ? close help</Text>
         <Text color={theme.foreground}>Test Runs: n new run (from all cases), d duplicate highlighted run, / filter cases inside a run</Text>
         <Text color={theme.foreground}>Inside a run: p pass case / f fail case (note) / u reset case right from the list - marks advance to the next case</Text>
+        <Text color={theme.foreground}>Preconditions: run setup + case items sit above the lists - up/down crosses to them, Space checks/unchecks the item under the cursor (who/when recorded). Step commands (r) refuse until all are checked; manual marks do not</Text>
         <Text color={theme.foreground}>Test Cases: / filter cases, enter views a case definition (read-only)</Text>
         <Text color={theme.foreground}>Case detail: p/f/b/s mark step (advances) - u reset step - P/F whole case - U reset case - r run command</Text>
         <Text color={theme.foreground}>Display: t cycles 9 themes (dark, light, high-contrast, colourblind-safe, solarized-dark, solarized-light, nord, dracula, catppuccin) - c compact - w wrap</Text>
         <Text color={theme.muted}>{truncate(`Now: theme=${themeName} · compact=${compactLabel} · wrap=${wrapOn ? 'on' : 'off'} (session only; defaults: config tuiTheme/tuiCompact/tuiWrap, env ${TUI_THEME_ENV})`, lineWidth)}</Text>
         <Text color={theme.foreground}>All changes are written immediately to .casemanager JSON files.</Text>
       </Box>
+    );
+  }
+
+  /** One precondition line (AL-14): [x]/[ ] shape plus id and text carry the state, colour only reinforces. */
+  function renderPreconditionLine(checked: boolean, id: string, text: string, selected: boolean, suffix = ''): React.ReactNode {
+    return (
+      <Text bold={selected} color={selected ? theme.selection : checked ? theme.status.passed : theme.foreground}>
+        {selected ? '> ' : '  '}
+        {checked ? '[x]' : '[ ]'} {id} {truncate(text, Math.max(10, lineWidth - 14 - suffix.length))}
+        {suffix}
+      </Text>
     );
   }
 
@@ -758,7 +883,9 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   function renderCaseView() {
     if (!currentGlobalCase) return <Text color={theme.foreground}>No case selected.</Text>;
     const c = currentGlobalCase;
-    const preLines = c.preconditions ? (wrapOn ? wrapText(c.preconditions, Math.max(10, lineWidth - 16)).length : 1) : 0;
+    const preItems = c.preconditions ?? [];
+    // Precondition heading + items, plus the Steps heading when the block is shown.
+    const preLines = preItems.length ? preItems.length + 2 : 0;
     const stepLines = (step: TestCase['steps'][number]): number => {
       if (!wrapOn) return 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0);
       return (
@@ -798,7 +925,9 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         {compact ? null : (
           <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
         )}
-        {c.preconditions ? field('Preconditions: ', c.preconditions, theme.foreground, lineWidth - 16, lineWidth - 16, 'pre') : null}
+        {preItems.length ? <Text bold color={theme.heading}>Preconditions:</Text> : null}
+        {preItems.map((p) => field(`  - ${p.id}: `, p.text, theme.foreground, lineWidth - 16, lineWidth - 16, `pre-${p.id}`))}
+        {preItems.length ? <Text bold color={theme.heading}>Steps:</Text> : null}
         {c.steps.slice(start, end).map((step) => (
           <Box key={step.id} flexDirection="column">
             {field(`  ${step.id}: `, step.action, theme.foreground, lineWidth - 4 - step.id.length, lineWidth - 12, 'action')}
@@ -833,15 +962,30 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
           <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
         )}
         {searchMode || searchText ? <Text color={theme.muted}>{searchMode ? `Filter: ${searchText}_ (enter/esc done)` : `Filter: ${searchText}`}</Text> : null}
+        {run.preconditions?.length ? (
+          <Box flexDirection="column">
+            <Text bold color={theme.heading}>Run setup preconditions:</Text>
+            {run.preconditions.map((p, i) => {
+              const check = run.preconditionChecks?.[p.id];
+              return (
+                <React.Fragment key={p.id}>
+                  {renderPreconditionLine(!!check, p.id, p.text, i === runPreIdx, check?.checkedBy ? ` (${check.checkedBy})` : '')}
+                </React.Fragment>
+              );
+            })}
+          </Box>
+        ) : null}
+        {run.preconditions?.length ? <Text bold color={theme.heading}>Cases:</Text> : null}
         {filteredCases.length === 0 ? (
           <Text color={theme.muted}>No cases match.</Text>
         ) : (
           filteredCases.slice(start, end).map((snap, i) => {
             const idx = start + i;
             const derived = deriveCaseStatus(snap.steps, run.executions[snap.caseId]);
+            const selected = idx === caseIdx && runPreIdx === null;
             return (
-              <Text key={snap.caseId} bold={idx === caseIdx} color={idx === caseIdx ? theme.selection : theme.foreground}>
-                {idx === caseIdx ? '> ' : '  '}
+              <Text key={snap.caseId} bold={selected} color={selected ? theme.selection : theme.foreground}>
+                {selected ? '> ' : '  '}
                 <StatusTag status={derived} theme={theme} /> {truncate(`${snap.caseId} - ${snap.titleSnapshot}`, lineWidth - 12)}
               </Text>
             );
@@ -870,7 +1014,11 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     };
     // Fit whole step blocks into the terminal height (selected step first),
     // instead of rendering a full page of steps and letting Ink clip the rest.
-    const [start, end] = fitStepRange(currentCase.steps.length, stepIdx, Math.max(1, stepLineBudget - 4), (i) =>
+    // The precondition block above the steps spends from the same budget.
+    const casePreItems = currentCase.preconditions ?? [];
+    // Precondition heading + items, plus the Steps heading when the block is shown.
+    const casePreLines = casePreItems.length ? casePreItems.length + 2 : 0;
+    const [start, end] = fitStepRange(currentCase.steps.length, stepIdx, Math.max(1, stepLineBudget - 4 - casePreLines), (i) =>
       stepLines(currentCase.steps[i]!),
     );
     const field = (prefix: string, body: string, color: string | undefined, key: string) => {
@@ -906,11 +1054,25 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         {compact ? null : (
           <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
         )}
+        {casePreItems.length ? (
+          <Box flexDirection="column">
+            <Text bold color={theme.heading}>Preconditions:</Text>
+            {casePreItems.map((p, i) => {
+              const check = execution?.preconditions?.[p.id];
+              return (
+                <React.Fragment key={p.id}>
+                  {renderPreconditionLine(!!check, p.id, p.text, i === casePreIdx, check?.checkedBy ? ` (${check.checkedBy})` : '')}
+                </React.Fragment>
+              );
+            })}
+          </Box>
+        ) : null}
+        {casePreItems.length ? <Text bold color={theme.heading}>Steps:</Text> : null}
         {currentCase.steps.slice(start, end).map((step, i) => {
           const idx = start + i;
           const stepExec = execution?.steps[step.id];
           const status = stepExec?.status ?? 'pending';
-          const selected = idx === stepIdx;
+          const selected = idx === stepIdx && casePreIdx === null;
           const actionPrefix = `${step.id}: `;
           const actionLines = wrapOn ? wrapText(step.action, Math.max(10, lineWidth - 18)) : [truncate(step.action, Math.max(10, lineWidth - 18))];
           return (

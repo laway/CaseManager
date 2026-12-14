@@ -174,6 +174,124 @@ test('TUI over fake streams: browse runs/cases, open detail, run a command step,
   assert.ok(exited, 'TUI must exit on q from the detail screen');
 });
 
+test('TUI preconditions: Space checks run/case items, step commands gated until checked (AL-14)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-tui-pre-'));
+  const { manager } = CaseManager.initProject(dir);
+  const c = manager.createCase({
+    title: 'Precondition TUI case',
+    preconditions: ['Server is up', 'User logged in'],
+    steps: [
+      { action: 'Look at the thing' },
+      { action: 'Echo', command: `node -e "console.log('pre-ok')"` },
+    ],
+  });
+  const run = manager.createRun({ caseIds: [c.id], preconditions: ['Build deployed'] });
+  const runFile = join(dir, '.casemanager', 'runs', `${run.id}.json`);
+  const readRun = (): typeof run => JSON.parse(readFileSync(runFile, 'utf8')) as typeof run;
+
+  const stdout = new PassThrough() as PassThrough & { columns: number; rows: number; isTTY: boolean };
+  stdout.columns = 110;
+  stdout.rows = 35;
+  stdout.isTTY = true;
+  let captured = '';
+  stdout.on('data', (chunk: Buffer) => {
+    captured += chunk.toString();
+  });
+
+  const stdin = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: (mode: boolean) => unknown; setEncoding: (enc: string) => unknown };
+  stdin.isTTY = true;
+  stdin.setRawMode = () => stdin;
+  stdin.setEncoding = () => stdin;
+
+  async function waitUntil(check: () => boolean, description: string): Promise<void> {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      if (check()) return;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`Timed out waiting for: ${description}. Last frame:\n${stripAnsi(captured).split('\n').slice(-15).join('\n')}`);
+  }
+
+  async function sendAndWait(input: string, needle: string, description: string): Promise<void> {
+    const mark = captured.length;
+    stdin.write(input);
+    await waitUntil(() => stripAnsi(captured.slice(mark)).includes(needle), description);
+  }
+
+  const instance = render(React.createElement(App, { manager }), {
+    stdout: stdout as never,
+    stdin: stdin as never,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+
+  let failure: unknown = null;
+  try {
+    await waitUntil(() => stripAnsi(captured).includes('Test Runs (newest first)'), 'runs list');
+    await sendAndWait('\r', '> [ ] p1 Build deployed', 'run setup precondition selected on open');
+    await waitUntil(() => stripAnsi(captured).includes('Cases:'), 'cases have their own section heading below run setup');
+
+    // Case keys do nothing while the cursor is on a run precondition.
+    stdin.write('p');
+    // Separate the writes in time: back-to-back writes coalesce into one Ink
+    // input chunk ('p ') that matches no key.
+    await new Promise((r) => setTimeout(r, 250));
+    await sendAndWait(' ', '[x] p1 Build deployed', 'run precondition checked with Space');
+    await waitUntil(() => readRun().preconditionChecks?.['p1'] !== undefined, 'run check persisted');
+    assert.equal(readRun().executions[c.id]?.steps['s1'], undefined, 'p on a run precondition must not mark the case');
+
+    // Down crosses to the case list; Enter opens the case detail.
+    await sendAndWait('\x1b[B', '> . [PEND] precondition-tui-case', 'cursor crossed down to the case');
+    await sendAndWait('\r', 'Preconditions:', 'detail shows the case precondition block');
+    await waitUntil(() => stripAnsi(captured).includes('Steps:'), 'steps have their own section heading below preconditions');
+    await waitUntil(() => stripAnsi(captured).includes('> [ ] p1 Server is up'), 'first case precondition selected');
+
+    await sendAndWait('\x1b[B', '> [ ] p2 User logged in', 'down to second case precondition');
+    await sendAndWait('\x1b[B', '> . [PEND] s1', 'down to first step');
+    await sendAndWait('\x1b[B', '> . [PEND] s2', 'down to the command step');
+
+    // r refuses while case preconditions are unchecked - no confirm screen.
+    await sendAndWait('r', 'Cannot run command: unchecked precondition(s)', 'command gated by unchecked preconditions');
+    assert.equal(readRun().executions[c.id]?.steps['s2']?.commandRun, undefined);
+
+    // Manual marking is not gated (commands-only): up to s1, pass it.
+    await sendAndWait('\x1b[A', '> . [PEND] s1', 'back up to the manual step');
+    stdin.write('p');
+    await waitUntil(() => readRun().executions[c.id]?.steps['s1']?.status === 'passed', 'manual pass persisted while unchecked');
+
+    // Navigate back to p1 and check both case items with Space.
+    await sendAndWait('\x1b[A', '> + [PASS] s1', 'up to the manual step (auto-advanced past it)');
+    await sendAndWait('\x1b[A', '> [ ] p2 User logged in', 'up to second case precondition');
+    await sendAndWait('\x1b[A', '> [ ] p1 Server is up', 'up to first case precondition');
+    await sendAndWait(' ', '[x] p1 Server is up', 'first case precondition checked');
+    await sendAndWait('\x1b[B', '> [ ] p2 User logged in', 'down to second case precondition again');
+    await sendAndWait(' ', '[x] p2 User logged in', 'second case precondition checked');
+    await waitUntil(() => readRun().executions[c.id]!.preconditions?.['p2'] !== undefined, 'case checks persisted');
+
+    // Down to the command step again: r now reaches the confirm screen.
+    await sendAndWait('\x1b[B', '> + [PASS] s1', 'down past the passed manual step');
+    await sendAndWait('\x1b[B', '> . [PEND] s2', 'down to the command step again');
+    await sendAndWait('r', 'Run this command?', 'confirm screen after checks');
+    stdin.write('y');
+    await waitUntil(() => readRun().executions[c.id]?.steps['s2']?.commandRun?.output.includes('pre-ok') === true, 'command ran after checks');
+    await sendAndWait('\x1b', 'u/U reset', 'back on the detail screen');
+  } catch (err) {
+    failure = err;
+  }
+
+  stdin.write('q');
+  const exited = await Promise.race([
+    instance.waitUntilExit().then(() => true),
+    new Promise<false>((r) => {
+      const timer = setTimeout(() => r(false), 3000);
+      timer.unref();
+    }),
+  ]);
+  if (!exited) instance.unmount();
+  if (failure) throw failure;
+  assert.ok(exited, 'TUI must exit on q after the output screen');
+});
+
 test('startTui enters and leaves the alternate screen (full-screen app behaviour)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'casemanager-tui-alt-'));
   const { manager } = CaseManager.initProject(dir);

@@ -6,6 +6,12 @@
   "createdAt": "2026-12-14T12:34:24.921Z",
   "finishedAt": null,
   "baseCommit": "77b996e",
+  "preconditions": [
+    {
+      "id": "p1",
+      "text": "Demo run: an editor is open on this project"
+    }
+  ],
   "cases": [
     {
       "caseId": "open-the-settings-page",
@@ -13,6 +19,12 @@
       "suite": "demo",
       "tags": [
         "manual"
+      ],
+      "preconditions": [
+        {
+          "id": "p1",
+          "text": "A logged-in browser session"
+        }
       ],
       "steps": [
         {
@@ -31,6 +43,12 @@
       "suite": "sample",
       "tags": [
         "smoke"
+      ],
+      "preconditions": [
+        {
+          "id": "p1",
+          "text": "Node.js is on PATH"
+        }
       ],
       "steps": [
         {
@@ -56,6 +74,12 @@
           "status": "passed",
           "note": "Demo data: folder is visible, command step left for you to run in the TUI",
           "updatedAt": "2026-12-14T12:34:29.224Z"
+        }
+      },
+      "preconditions": {
+        "p1": {
+          "checkedBy": "demo",
+          "checkedAt": "2026-12-14T12:34:29.224Z"
         }
       }
     }

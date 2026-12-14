@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "id": "2026-12-14t145236-e72f8e",
+  "title": "Demo: precondition checklist (AL-14)",
+  "status": "pending",
+  "createdAt": "2026-12-14T14:52:36.711Z",
+  "finishedAt": null,
+  "baseCommit": "0e2efe7",
+  "preconditions": [
+    {
+      "id": "p1",
+      "text": "Build has been deployed"
+    },
+    {
+      "id": "p2",
+      "text": "Environment is set to demo"
+    }
+  ],
+  "cases": [
+    {
+      "caseId": "demo-command-step-gated-by-preconditions",
+      "titleSnapshot": "Demo: command step gated by preconditions",
+      "suite": "demo",
+      "tags": [
+        "manual",
+        "preconditions"
+      ],
+      "preconditions": [
+        {
+          "id": "server",
+          "text": "Demo server is reachable"
+        },
+        {
+          "id": "p2",
+          "text": "Test account is signed in"
+        }
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Confirm the workspace folder is visible",
+          "expected": "The .casemanager folder is visible"
+        },
+        {
+          "id": "s2",
+          "action": "Run the demo command step",
+          "expected": "Output contains: precondition demo ran",
+          "command": "node -e \"console.log('precondition demo ran')\""
+        }
+      ]
+    }
+  ],
+  "executions": {},
+  "preconditionChecks": {
+    "p1": {
+      "checkedBy": "demo",
+      "checkedAt": "2026-12-14T14:52:36.915Z"
+    }
+  }
+}

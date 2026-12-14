@@ -60,13 +60,55 @@ const CaseStepInputSchema = z.object({
 });
 export type CaseStepInput = z.infer<typeof CaseStepInputSchema>;
 
+/** One setup item in a precondition checklist (AL-14). Ids are assigned p1, p2, ... when omitted, like step ids. */
+export const PreconditionItemSchema = z.object({
+  id: z.string().min(1),
+  text: z.string().min(1),
+});
+export type PreconditionItem = z.infer<typeof PreconditionItemSchema>;
+
+const PreconditionItemInputSchema = z.union([
+  z.string().min(1),
+  z.object({ id: z.string().min(1).optional(), text: z.string().min(1) }),
+]);
+export type PreconditionItemInput = z.infer<typeof PreconditionItemInputSchema>;
+
+/** Accepted precondition input: a legacy free-text string, plain texts, or {id?, text} items. */
+export type PreconditionInput = string | PreconditionItemInput[];
+
+/** One recorded check of a precondition item in a run: presence in the checks record means checked. */
+export const PreconditionCheckSchema = z.object({
+  checkedBy: z.string(),
+  checkedAt: z.string().min(1),
+});
+export type PreconditionCheck = z.infer<typeof PreconditionCheckSchema>;
+
+/**
+ * Normalize any accepted precondition input to stored {id, text} items.
+ * A single string becomes one item (p1) - the migration path for legacy
+ * free-text preconditions. An empty list means no preconditions.
+ */
+export function normalizePreconditions(input: PreconditionInput | undefined): PreconditionItem[] | undefined {
+  if (input === undefined) return undefined;
+  const list = typeof input === 'string' ? [input] : input;
+  if (list.length === 0) return undefined;
+  const seen = new Set<string>();
+  return list.map((item, index) => {
+    const id = typeof item === 'string' ? `p${index + 1}` : (item.id ?? `p${index + 1}`);
+    const text = typeof item === 'string' ? item : item.text;
+    if (seen.has(id)) throw new Error(`Duplicate precondition id "${id}"`);
+    seen.add(id);
+    return { id, text };
+  });
+}
+
 export const CreateCaseInputSchema = z.object({
   schemaVersion: z.literal(SCHEMA_VERSION).optional(),
   id: z.string().min(1).optional(),
   title: z.string().min(1),
   suite: z.string().min(1).default('default'),
   tags: z.array(z.string()).default([]),
-  preconditions: z.string().optional(),
+  preconditions: z.union([z.string().min(1), z.array(PreconditionItemInputSchema)]).optional(),
   steps: z.array(CaseStepInputSchema).min(1),
 });
 export type CreateCaseInput = z.infer<typeof CreateCaseInputSchema>;
@@ -77,7 +119,9 @@ export const TestCaseSchema = z.object({
   title: z.string().min(1),
   suite: z.string().min(1),
   tags: z.array(z.string()),
-  preconditions: z.string().optional(),
+  // Stored form is always the item list; the store normalizes legacy
+  // free-text/string-list files to items before parsing (AL-14).
+  preconditions: z.array(PreconditionItemSchema).min(1).optional(),
   steps: z.array(CaseStepSchema).min(1),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
@@ -108,6 +152,8 @@ export const CaseExecutionSchema = z.object({
   note: z.string(),
   executor: z.string(),
   steps: z.record(z.string(), StepExecutionSchema),
+  // Checked-off case preconditions in this run, keyed by precondition id (AL-14).
+  preconditions: z.record(z.string(), PreconditionCheckSchema).optional(),
 });
 export type CaseExecution = z.infer<typeof CaseExecutionSchema>;
 
@@ -116,6 +162,7 @@ export const RunCaseSnapshotSchema = z.object({
   titleSnapshot: z.string().min(1),
   suite: z.string().min(1),
   tags: z.array(z.string()),
+  preconditions: z.array(PreconditionItemSchema).min(1).optional(),
   steps: z.array(CaseStepSchema).min(1),
 });
 export type RunCaseSnapshot = z.infer<typeof RunCaseSnapshotSchema>;
@@ -128,6 +175,10 @@ export const RunSchema = z.object({
   createdAt: z.string().min(1),
   finishedAt: z.string().nullable(),
   baseCommit: z.string().nullable(),
+  // Optional run-level setup checklist captured at creation (AL-14), and the
+  // checks recorded against it, keyed by precondition id.
+  preconditions: z.array(PreconditionItemSchema).min(1).optional(),
+  preconditionChecks: z.record(z.string(), PreconditionCheckSchema).optional(),
   cases: z.array(RunCaseSnapshotSchema).min(1),
   executions: z.record(z.string(), CaseExecutionSchema),
 });
