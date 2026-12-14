@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -119,4 +119,37 @@ test('CLI: mark --status pending resets a case to unmarked', () => {
   shown = JSON.parse(runCli(['--project', dir, 'run', 'show', runId, '--json'], dir).stdout) as typeof shown;
   assert.equal(shown.cases[0]!.derivedStatus, 'pending');
   assert.equal(shown.status, 'pending');
+});
+
+test('CLI: two concurrent marks on the same run both persist (run locking)', async () => {
+  const dir = setupProject();
+  const created = runCli(['--project', dir, 'run', 'create', '--suite', 'cli', '--json'], dir);
+  const runId = (JSON.parse(created.stdout) as { id: string }).id;
+
+  const runAsync = (args: string[]) =>
+    new Promise<{ code: number | null; stderr: string }>((resolvePromise, reject) => {
+      const child = spawn(process.execPath, [cli, '--project', dir, ...args], { cwd: dir });
+      let stderr = '';
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString();
+      });
+      child.on('error', reject);
+      child.on('exit', (code) => resolvePromise({ code, stderr }));
+    });
+
+  const [a, b] = await Promise.all([
+    runAsync(['mark', runId, 'command-case', 's1', '--status', 'passed', '--note', 'from process A']),
+    runAsync(['mark', runId, 'command-case', 's2', '--status', 'passed', '--note', 'from process B']),
+  ]);
+  assert.equal(a.code, 0, a.stderr);
+  assert.equal(b.code, 0, b.stderr);
+
+  const shown = JSON.parse(runCli(['--project', dir, 'run', 'show', runId, '--json'], dir).stdout) as {
+    executions: Record<string, { steps: Record<string, { status: string; note: string }> }>;
+  };
+  const steps = shown.executions['command-case']!.steps;
+  assert.equal(steps['s1']!.status, 'passed');
+  assert.equal(steps['s1']!.note, 'from process A');
+  assert.equal(steps['s2']!.status, 'passed');
+  assert.equal(steps['s2']!.note, 'from process B');
 });

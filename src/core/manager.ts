@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ZodError } from 'zod';
@@ -140,11 +140,77 @@ const SAMPLE_CASE = {
   ],
 };
 
+const LOCK_TICK = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  Atomics.wait(LOCK_TICK, 0, 0, ms);
+}
+
+export interface CaseManagerLockOptions {
+  timeoutMs?: number;
+  staleMs?: number;
+}
+
 export class CaseManager {
   readonly store: JsonStore;
+  private readonly lockTimeoutMs: number;
+  private readonly lockStaleMs: number;
 
-  constructor(projectRoot: string) {
+  constructor(projectRoot: string, lockOptions: CaseManagerLockOptions = {}) {
     this.store = new JsonStore(projectRoot);
+    this.lockTimeoutMs = lockOptions.timeoutMs ?? 5000;
+    this.lockStaleMs = lockOptions.staleMs ?? 10000;
+  }
+
+  /**
+   * Serialize load-modify-save of one run across processes (TUI, CLI, MCP).
+   * The lock file is created exclusively with openSync('wx'); contenders poll
+   * briefly, take over locks older than lockStaleMs (holder crashed mid-save),
+   * and fail with a retryable error after lockTimeoutMs. Critical sections
+   * are a single synchronous load+save - never held across command execution.
+   */
+  private withRunLock<T>(runId: string, fn: () => T): T {
+    const lockPath = join(this.store.runsDir, `${runId}.json.lock`);
+    mkdirSync(this.store.runsDir, { recursive: true });
+    const deadline = Date.now() + this.lockTimeoutMs;
+    let fd: number | undefined;
+    while (fd === undefined) {
+      try {
+        fd = openSync(lockPath, 'wx');
+        writeFileSync(fd, `${process.pid}\n${new Date().toISOString()}\n`);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        try {
+          const stat = statSync(lockPath);
+          if (Date.now() - stat.mtimeMs > this.lockStaleMs) {
+            rmSync(lockPath, { force: true });
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() > deadline) {
+          throw new Error(
+            `Run "${runId}" is locked by another CaseManager process (${lockPath}). Retry in a moment; if no process is running, the stale lock is taken over automatically.`,
+          );
+        }
+        sleepSync(15);
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      try {
+        closeSync(fd);
+      } catch {
+        // already closed
+      }
+      try {
+        rmSync(lockPath, { force: true });
+      } catch {
+        // best effort: a leftover lock goes stale and is taken over
+      }
+    }
   }
 
   get projectRoot(): string {
@@ -354,6 +420,16 @@ export class CaseManager {
     status: Status,
     opts: { note?: string; executor?: string } = {},
   ): TestRun {
+    return this.withRunLock(runId, () => this.recordStepResultLocked(runId, caseId, stepId, status, opts));
+  }
+
+  private recordStepResultLocked(
+    runId: string,
+    caseId: string,
+    stepId: string,
+    status: Status,
+    opts: { note?: string; executor?: string } = {},
+  ): TestRun {
     const run = this.store.loadRun(runId);
     const snap = this.snapshotCase(run, caseId);
     if (!snap.steps.some((s) => s.id === stepId)) {
@@ -389,6 +465,15 @@ export class CaseManager {
     status: Status,
     opts: { note?: string; executor?: string } = {},
   ): TestRun {
+    return this.withRunLock(runId, () => this.recordCaseResultLocked(runId, caseId, status, opts));
+  }
+
+  private recordCaseResultLocked(
+    runId: string,
+    caseId: string,
+    status: Status,
+    opts: { note?: string; executor?: string } = {},
+  ): TestRun {
     const run = this.store.loadRun(runId);
     const snap = this.snapshotCase(run, caseId);
     if (status === 'pending') {
@@ -416,11 +501,44 @@ export class CaseManager {
   }
 
   finishRun(runId: string): TestRun {
+    return this.withRunLock(runId, () => this.finishRunLocked(runId));
+  }
+
+  private finishRunLocked(runId: string): TestRun {
     const run = this.store.loadRun(runId);
     run.status = 'completed';
     run.finishedAt ??= nowIso();
     this.store.saveRun(run);
     return run;
+  }
+
+  /** Persist a finished command run under the run lock, reloading fresh so concurrent marks made while the command ran are not overwritten. */
+  private persistCommandRun(
+    runId: string,
+    caseId: string,
+    stepId: string,
+    commandRun: CommandRun,
+    executor?: string,
+  ): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      const snap = this.snapshotCase(run, caseId);
+      if (!snap.steps.some((s) => s.id === stepId)) {
+        throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
+      }
+      const execution = this.ensureExecution(run, caseId);
+      const previous = execution.steps[stepId];
+      execution.steps[stepId] = {
+        status: previous?.status ?? 'pending',
+        note: previous?.note ?? '',
+        updatedAt: nowIso(),
+        commandRun,
+      };
+      if (executor !== undefined) execution.executor = executor;
+      refreshRunStatus(run);
+      this.store.saveRun(run);
+      return run;
+    });
   }
 
   async runStepCommand(
@@ -453,18 +571,8 @@ export class CaseManager {
       confirmed: true,
       ranAt: nowIso(),
     };
-    const execution = this.ensureExecution(run, caseId);
-    const previous = execution.steps[stepId];
-    execution.steps[stepId] = {
-      status: previous?.status ?? 'pending',
-      note: previous?.note ?? '',
-      updatedAt: nowIso(),
-      commandRun,
-    };
-    if (opts.executor !== undefined) execution.executor = opts.executor;
-    refreshRunStatus(run);
-    this.store.saveRun(run);
-    return { requiresConfirmation: false, commandRun, run };
+    const updated = this.persistCommandRun(runId, caseId, stepId, commandRun, opts.executor);
+    return { requiresConfirmation: false, commandRun, run: updated };
   }
 
   getSummary(): {

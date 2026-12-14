@@ -213,7 +213,7 @@ git add .casemanager
 git commit -m "Run: first run results"
 ```
 
-One rule to keep in mind: one writer at a time per run - don't leave the TUI open on a run while an agent marks the same run.
+Concurrent writers are safe: saves to a run are serialized with a short-lived file lock, so the TUI, CLI, and an agent can mark the same run at the same time without losing updates. If a process is killed mid-save, its stale lock is taken over automatically after about 10 seconds; if a command ever reports a run as locked, just retry it a moment later.
 
 ## The loop from now on
 

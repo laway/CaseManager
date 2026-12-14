@@ -31,7 +31,7 @@ The same core powers three front-ends - a full-screen TUI, a scriptable CLI, and
 
 - **Manual steps with optional commands** - a step is read and judged by a person or agent; if it also carries a command, the command runs only after explicit confirmation and its captured output (truncated, with exit code and duration) is stored as evidence. Commands never auto-mark a step pass or fail.
 - **Derived statuses** - step results are stored; case and run statuses derive from them (any failed -> failed, any blocked -> blocked, all terminal with a pass -> passed, ...), so the summary can never disagree with the details. Marks can be reset back to pending.
-- **Full-screen TUI** - browse test runs and test cases from a top menu (Tab switches), open a run and work down its case list with `p`/`f` pass/fail keys (the cursor advances automatically), run command steps without leaving the terminal, duplicate runs with `d`. It watches the JSON files and reloads live when an agent, another CLI, or an editor changes them.
+- **Full-screen TUI** - browse test runs and test cases from a top menu (Tab switches), open a run and work down its case list with `p`/`f` pass/fail keys (the cursor advances automatically), run command steps without leaving the terminal, duplicate runs with `d`. It watches the JSON files and reloads live when an agent, another CLI, or an editor changes them. Run saves are serialized with a short-lived file lock, so the TUI, CLI, and an agent can mark the same run concurrently without losing updates (a lock left by a crashed process is taken over automatically).
 
   ![CaseManager TUI - cases inside a run](docs/images/tui-cases.png)
 

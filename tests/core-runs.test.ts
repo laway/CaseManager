@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CaseManager, deriveCaseStatus, summarizeRun } from '../src/core/manager.ts';
@@ -202,4 +203,58 @@ test('pending resets a step or a whole case back to unmarked', () => {
   assert.equal(summarizeRun(updated).counts.pending, 1);
 
   assert.throws(() => manager.recordStepResult(run.id, c1.id, 's99', 'pending'), /does not exist/);
+});
+
+test('run lock: a held lock fails the mark with a retryable error after the timeout', () => {
+  const { dir, c1 } = setup();
+  const manager = new CaseManager(dir, { timeoutMs: 200, staleMs: 60000 });
+  const run = manager.createRun({ caseIds: [c1.id] });
+  const lockPath = join(dir, '.casemanager', 'runs', `${run.id}.json.lock`);
+  writeFileSync(lockPath, 'held\n');
+  try {
+    assert.throws(() => manager.recordStepResult(run.id, c1.id, 's1', 'passed'), /locked by another/);
+  } finally {
+    rmSync(lockPath, { force: true });
+  }
+  assert.equal(manager.getRun(run.id).executions[c1.id], undefined);
+});
+
+test('run lock: a stale lock (crashed holder) is taken over', () => {
+  const { dir, c1 } = setup();
+  const manager = new CaseManager(dir, { timeoutMs: 3000, staleMs: 100 });
+  const run = manager.createRun({ caseIds: [c1.id] });
+  const lockPath = join(dir, '.casemanager', 'runs', `${run.id}.json.lock`);
+  writeFileSync(lockPath, 'stale\n');
+  const past = new Date(Date.now() - 60000);
+  utimesSync(lockPath, past, past);
+
+  const updated = manager.recordStepResult(run.id, c1.id, 's1', 'passed');
+  assert.equal(updated.executions[c1.id]?.steps['s1']?.status, 'passed');
+  assert.ok(!existsSync(lockPath), 'lock is released after the operation');
+});
+
+test('run lock: a concurrent holder blocks the mark, which then succeeds without losing updates', async () => {
+  const { dir, c1 } = setup();
+  const manager = new CaseManager(dir, { timeoutMs: 5000, staleMs: 60000 });
+  const run = manager.createRun({ caseIds: [c1.id] });
+  const lockPath = join(dir, '.casemanager', 'runs', `${run.id}.json.lock`);
+  const readyPath = join(dir, 'lock-ready.txt');
+  const script =
+    "const fs=require('fs');fs.writeFileSync(process.argv[1],'held');fs.writeFileSync(process.argv[2],'ready');" +
+    "setTimeout(()=>{try{fs.unlinkSync(process.argv[1])}catch{}},600);";
+  const child = spawn(process.execPath, ['-e', script, lockPath, readyPath], { stdio: 'ignore' });
+  try {
+    const deadline = Date.now() + 5000;
+    while (!existsSync(readyPath)) {
+      if (Date.now() > deadline) throw new Error('lock-holder child never became ready');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const started = Date.now();
+    const updated = manager.recordStepResult(run.id, c1.id, 's1', 'passed');
+    assert.ok(Date.now() - started >= 300, 'mark waited for the held lock instead of failing or overwriting');
+    assert.equal(updated.executions[c1.id]?.steps['s1']?.status, 'passed');
+    assert.ok(!existsSync(lockPath));
+  } finally {
+    child.kill();
+  }
 });
