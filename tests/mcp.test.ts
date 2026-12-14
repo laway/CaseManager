@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { CaseManager } from '../src/core/manager.ts';
 
 const repoRoot = join(import.meta.dirname, '..');
 const serverJs = join(repoRoot, 'dist', 'mcp', 'server.js');
@@ -13,11 +14,14 @@ const cliJs = join(repoRoot, 'dist', 'cli', 'main.js');
 interface JsonRpcResponse {
   jsonrpc: string;
   id?: number | string;
+  method?: string;
+  params?: Record<string, unknown>;
   result?: Record<string, unknown>;
   error?: { code: number; message: string };
 }
 
 class McpClient {
+  readonly notifications: JsonRpcResponse[] = [];
   private child: ChildProcess;
   private pending = new Map<number, { resolve: (r: JsonRpcResponse) => void; reject: (e: Error) => void }>();
   private nextId = 1;
@@ -32,6 +36,9 @@ class McpClient {
         msg = JSON.parse(line) as JsonRpcResponse;
       } catch {
         throw new Error(`Non-JSON line on MCP stdout: ${line}`);
+      }
+      if (msg.method !== undefined && msg.id === undefined) {
+        this.notifications.push(msg);
       }
       if (typeof msg.id === 'number') {
         const waiter = this.pending.get(msg.id);
@@ -171,6 +178,40 @@ test('MCP server over stdio: initialize, tools/list, and a full case-run-mark lo
 
     const summary = (await client.callTool('get_project_summary', {})) as { totalCases: number };
     assert.ok(summary.totalCases >= 2);
+  } finally {
+    client.close();
+  }
+});
+
+test('MCP server sends a run_completed notification when a run completes externally', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-mcp-notify-'));
+  const { manager } = CaseManager.initProject(dir);
+  const c = manager.createCase({ title: 'Notify case', steps: [{ action: 'Only step' }] });
+
+  const client = new McpClient(dir);
+  try {
+    const initRes = await client.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'casemanager-test', version: '0' },
+    });
+    assert.ok(initRes.result);
+    client.notify('notifications/initialized');
+
+    const run = manager.createRun({ caseIds: [c.id] });
+    await new Promise((r) => setTimeout(r, 300));
+    manager.recordCaseResult(run.id, c.id, 'passed');
+
+    const deadline = Date.now() + 8000;
+    let hit: JsonRpcResponse | undefined;
+    while (Date.now() < deadline && !hit) {
+      hit = client.notifications.find((n) => n.method === 'casemanager/run_completed' && (n.params as { runId?: string } | undefined)?.runId === run.id);
+      if (!hit) await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(hit, 'expected a casemanager/run_completed notification');
+    const params = hit.params as { status: string; summary: { counts: Record<string, number> } };
+    assert.equal(params.status, 'completed');
+    assert.equal(params.summary.counts.passed, 1);
   } finally {
     client.close();
   }

@@ -153,3 +153,50 @@ test('CLI: two concurrent marks on the same run both persist (run locking)', asy
   assert.equal(steps['s2']!.status, 'passed');
   assert.equal(steps['s2']!.note, 'from process B');
 });
+
+test('CLI: watch blocks until the run completes, then prints its summary and exits 0', async () => {
+  const dir = setupProject();
+  const created = runCli(['--project', dir, 'run', 'create', '--suite', 'cli', '--json'], dir);
+  const runId = (JSON.parse(created.stdout) as { id: string }).id;
+
+  const child = spawn(process.execPath, [cli, '--project', dir, 'watch', runId, '--timeout', '20'], { cwd: dir });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk: Buffer) => {
+    stdout += chunk.toString();
+  });
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderr += chunk.toString();
+  });
+  let exited = false;
+  const exitPromise = new Promise<number | null>((resolvePromise) => {
+    child.on('exit', (code) => {
+      exited = true;
+      resolvePromise(code);
+    });
+  });
+
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(exited, false, 'watch must keep waiting while the run is pending');
+
+  assert.equal(runCli(['--project', dir, 'mark', runId, 'command-case', '--status', 'passed'], dir).status, 0);
+
+  const code = await Promise.race([
+    exitPromise,
+    new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('watch did not exit after completion')), 8000)),
+  ]);
+  assert.equal(code, 0, stderr);
+  const summary = JSON.parse(stdout) as { runId: string; status: string; counts: Record<string, number> };
+  assert.equal(summary.runId, runId);
+  assert.equal(summary.status, 'completed');
+  assert.equal(summary.counts.passed, 1);
+});
+
+test('CLI: watch --timeout exits 2 without completing', async () => {
+  const dir = setupProject();
+  const created = runCli(['--project', dir, 'run', 'create', '--suite', 'cli', '--json'], dir);
+  const runId = (JSON.parse(created.stdout) as { id: string }).id;
+  const res = runCli(['--project', dir, 'watch', runId, '--timeout', '1'], dir);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /Timed out waiting/);
+});

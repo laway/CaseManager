@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { realpathSync } from 'node:fs';
+import { realpathSync, watch } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import * as z from 'zod/v4';
@@ -38,6 +38,79 @@ function detailedRun(run: TestRun) {
 export function createMcpServer(manager: CaseManager): McpServer {
   const server = new McpServer({ name: 'casemanager', version: '0.1.0' });
   const scope = `All tools operate on the single CaseManager project at ${manager.projectRoot} (its .casemanager folder).`;
+
+  // Completion notifications: watch run files and notify this client once
+  // when a run transitions to completed (whoever marked the last step - this
+  // session, another terminal, or the TUI). Whether the host surfaces the
+  // notification to the model is host-dependent; the wire message is sent
+  // either way.
+  const knownStatuses = new Map<string, TestRun['status']>();
+  try {
+    for (const existing of manager.listRuns()) knownStatuses.set(existing.id, existing.status);
+  } catch {
+    // A malformed run file should not stop the server; the first successful reload below re-baselines.
+  }
+  let notifyTimer: ReturnType<typeof setTimeout> | null = null;
+  const checkRuns = async () => {
+    let runs: TestRun[];
+    try {
+      runs = manager.listRuns();
+    } catch (err) {
+      console.error(`casemanager MCP watcher: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    const currentIds = new Set(runs.map((r) => r.id));
+    for (const key of [...knownStatuses.keys()]) {
+      if (!currentIds.has(key)) knownStatuses.delete(key);
+    }
+    for (const run of runs) {
+      const previous = knownStatuses.get(run.id);
+      knownStatuses.set(run.id, run.status);
+      if (run.status === 'completed' && previous !== 'completed') {
+        try {
+          await server.server.notification({
+            method: 'casemanager/run_completed',
+            params: {
+              runId: run.id,
+              title: run.title,
+              status: run.status,
+              finishedAt: run.finishedAt,
+              summary: summarizeRun(run),
+            },
+          });
+          console.error(`casemanager MCP: sent run_completed notification for ${run.id}`);
+        } catch (err) {
+          console.error(`casemanager MCP: failed to send run_completed for ${run.id}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+  };
+  let watcher: ReturnType<typeof watch> | undefined;
+  try {
+    watcher = watch(manager.store.runsDir, (_event, filename) => {
+      if (filename && !String(filename).endsWith('.json')) return;
+      if (notifyTimer) clearTimeout(notifyTimer);
+      notifyTimer = setTimeout(() => {
+        void checkRuns();
+      }, 150);
+      notifyTimer.unref?.();
+    });
+    watcher.on('error', () => {
+      // Watching is best-effort; tool calls still work without it.
+    });
+  } catch {
+    watcher = undefined;
+  }
+  const previousOnClose = server.server.onclose;
+  server.server.onclose = () => {
+    if (notifyTimer) clearTimeout(notifyTimer);
+    try {
+      watcher?.close();
+    } catch {
+      // already closed
+    }
+    previousOnClose?.();
+  };
 
   server.registerTool('get_project_summary', { description: `${scope} Return project totals: case counts by suite, run count and the last run summary.` }, async () =>
     textResult(manager.getSummary()),

@@ -342,6 +342,29 @@ program
   });
 
 program
+  .command('watch')
+  .argument('<runId>', 'run id to wait for')
+  .description('Wait until a run completes, then print its summary as JSON and exit 0 (exit 2 on timeout)')
+  .option('--timeout <seconds>', 'give up after this many seconds (default: wait forever)')
+  .action(async (runId: string, opts: { timeout?: string }) => {
+    const timeoutSec = opts.timeout === undefined ? 0 : Number(opts.timeout);
+    if (!Number.isFinite(timeoutSec) || timeoutSec < 0) {
+      throw new Error(`Invalid --timeout "${opts.timeout}": expected non-negative seconds`);
+    }
+    try {
+      const { summary } = await getManager().waitForRunCompletion(runId, { timeoutMs: Math.round(timeoutSec * 1000) });
+      console.log(JSON.stringify(summary, null, 2));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exitCode = 2;
+        return;
+      }
+      throw err;
+    }
+  });
+
+program
   .command('summary')
   .description('Project totals: cases by suite, runs, last run result')
   .option('--json', 'machine-readable output')

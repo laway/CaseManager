@@ -258,3 +258,30 @@ test('run lock: a concurrent holder blocks the mark, which then succeeds without
     child.kill();
   }
 });
+
+test('waitForRunCompletion resolves when the last mark lands during the wait, and times out cleanly', async () => {
+  const { manager, c1, c2 } = setup();
+  const run = manager.createRun({ caseIds: [c1.id, c2.id] });
+
+  const waiting = manager.waitForRunCompletion(run.id, { pollMs: 20, timeoutMs: 5000 });
+  await new Promise((r) => setTimeout(r, 80));
+  manager.recordCaseResult(run.id, c1.id, 'passed');
+  await new Promise((r) => setTimeout(r, 60));
+  manager.recordCaseResult(run.id, c2.id, 'failed');
+
+  const done = await waiting;
+  assert.equal(done.run.status, 'completed');
+  assert.equal(done.summary.counts.passed, 1);
+  assert.equal(done.summary.counts.failed, 1);
+
+  // Already-completed runs resolve immediately.
+  const again = await manager.waitForRunCompletion(run.id, { timeoutMs: 10 });
+  assert.equal(again.run.id, run.id);
+
+  // A pending run times out with ETIMEDOUT.
+  const pendingRun = manager.createRun({ caseIds: [c1.id] });
+  await assert.rejects(
+    manager.waitForRunCompletion(pendingRun.id, { pollMs: 10, timeoutMs: 120 }),
+    (err: unknown) => (err as NodeJS.ErrnoException).code === 'ETIMEDOUT',
+  );
+});

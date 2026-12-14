@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, rmSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ZodError } from 'zod';
@@ -510,6 +510,76 @@ export class CaseManager {
     run.finishedAt ??= nowIso();
     this.store.saveRun(run);
     return run;
+  }
+
+  /**
+   * Resolve once the run's derived status is completed. Checks immediately,
+   * then on run-file changes (fs.watch) with a poll fallback. With timeoutMs
+   * > 0, rejects with an ETIMEDOUT error after that long; 0 waits forever.
+   */
+  async waitForRunCompletion(
+    runId: string,
+    opts: { timeoutMs?: number; pollMs?: number } = {},
+  ): Promise<{ run: TestRun; summary: RunSummary }> {
+    const pollMs = opts.pollMs ?? 250;
+    const check = (): { run: TestRun; summary: RunSummary } | null => {
+      const run = this.store.loadRun(runId);
+      return run.status === 'completed' ? { run, summary: summarizeRun(run) } : null;
+    };
+    const immediate = check();
+    if (immediate) return immediate;
+
+    return await new Promise((resolvePromise, rejectPromise) => {
+      let settled = false;
+      let watcher: FSWatcher | undefined;
+      let interval: ReturnType<typeof setInterval>;
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        clearInterval(interval);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        try {
+          watcher?.close();
+        } catch {
+          // already closed
+        }
+      };
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        fn();
+      };
+      const tryCheck = () => {
+        let done: { run: TestRun; summary: RunSummary } | null;
+        try {
+          done = check();
+        } catch (err) {
+          settle(() => rejectPromise(err));
+          return;
+        }
+        if (done) settle(() => resolvePromise(done));
+      };
+      interval = setInterval(tryCheck, pollMs);
+      interval.unref?.();
+      try {
+        watcher = watch(this.store.runsDir, (_event, filename) => {
+          if (!filename || String(filename).endsWith(`${runId}.json`)) tryCheck();
+        });
+        watcher.on('error', () => {
+          // Polling fallback below still notices completion.
+        });
+      } catch {
+        watcher = undefined;
+      }
+      if (opts.timeoutMs && opts.timeoutMs > 0) {
+        timeoutTimer = setTimeout(() => {
+          const err = new Error(`Timed out waiting for run "${runId}" to complete`) as NodeJS.ErrnoException;
+          err.code = 'ETIMEDOUT';
+          settle(() => rejectPromise(err));
+        }, opts.timeoutMs);
+        timeoutTimer.unref?.();
+      }
+    });
   }
 
   /** Persist a finished command run under the run lock, reloading fresh so concurrent marks made while the command ran are not overwritten. */
