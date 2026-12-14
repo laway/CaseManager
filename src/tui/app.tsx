@@ -4,7 +4,7 @@ import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
 import { CaseManager, deriveCaseStatus, formatStepProgress, preconditionBlockers, summarizeRun, type RunSummary } from '../core/manager.js';
 import { checkForUpdate } from '../core/update.js';
-import type { CommandRun, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
+import type { CaseExecution, CommandRun, RunCaseSnapshot, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
 import {
   RUN_STATUS_SHAPES,
   STATUS_SHAPES,
@@ -733,6 +733,15 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   // (top bar, footer, borders, headings, the "...more" line, a possible error
   // line) leaves the rest of the terminal height for steps.
   const stepLineBudget = Math.max(3, termRows - 10);
+  // AL-21 two-pane preview: on wide, non-compact terminals the list screens
+  // (runs, cases, run cases) carry a right-hand preview pane that follows the
+  // cursor; narrow and compact layouts keep the single-pane screens. List
+  // renders size their lines to listWidth (lineWidth when single-pane) so
+  // nothing wraps inside the narrower pane.
+  const twoPane = !compact && termCols >= 120;
+  const previewWidth = twoPane ? Math.max(36, Math.min(56, Math.floor((termCols - 8) * 0.4))) : 0;
+  const listWidth = twoPane ? Math.max(24, termCols - 8 - previewWidth - 3) : lineWidth;
+  const previewTextWidth = Math.max(20, previewWidth - 4);
 
   function renderTopBar() {
     // Tabs take 27 columns; "CaseManager - " plus the theme label the rest.
@@ -820,11 +829,11 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }
 
   /** One precondition line (AL-14): [x]/[ ] shape plus id and text carry the state, colour only reinforces. */
-  function renderPreconditionLine(checked: boolean, id: string, text: string, selected: boolean, suffix = ''): React.ReactNode {
+  function renderPreconditionLine(checked: boolean, id: string, text: string, selected: boolean, suffix = '', width = lineWidth): React.ReactNode {
     return (
       <Text bold={selected} color={selected ? theme.selection : checked ? theme.status.passed : theme.foreground}>
         {selected ? '> ' : '  '}
-        {checked ? '[x]' : '[ ]'} {id} {truncate(text, Math.max(10, lineWidth - 14 - suffix.length))}
+        {checked ? '[x]' : '[ ]'} {id} {truncate(text, Math.max(10, width - 14 - suffix.length))}
         {suffix}
       </Text>
     );
@@ -835,19 +844,84 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
    * 4-20 cells, and compact layout drops the bar but keeps the fraction.
    * `reserved` is everything else on the line besides the fraction itself.
    */
-  function stepProgressText(summary: RunSummary, reserved: number): string {
+  function stepProgressText(summary: RunSummary, reserved: number, width = lineWidth): string {
     const fraction = formatStepProgress(summary.terminalSteps, summary.totalSteps, 0);
     if (compact) return fraction;
-    const barCells = Math.max(4, Math.min(20, lineWidth - reserved - fraction.length - 1));
+    const barCells = Math.max(4, Math.min(20, width - reserved - fraction.length - 1));
     return formatStepProgress(summary.terminalSteps, summary.totalSteps, barCells);
+  }
+
+  /**
+   * AL-21: list on the left, bordered preview pane on the right.
+   * Single-pane (or an empty list with nothing to preview) returns the
+   * list unchanged.
+   */
+  function twoPaneLayout(listNode: React.ReactNode, previewNode: React.ReactNode) {
+    if (!twoPane || previewNode === null) return listNode;
+    return (
+      <Box flexDirection="row">
+        <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+          {listNode}
+        </Box>
+        <Box flexDirection="column" width={previewWidth} flexShrink={0} borderStyle="single" borderLeft borderColor={theme.border} paddingLeft={1}>
+          {previewNode}
+        </Box>
+      </Box>
+    );
+  }
+
+  function loadRunById(runId: string): TestRun | null {
+    try {
+      return manager.getRun(runId);
+    } catch {
+      return null;
+    }
+  }
+
+  /** AL-21 runs preview: counts, base commit and first pending case of the highlighted run. */
+  function renderRunPreview(summary: RunSummary) {
+    const w = previewTextWidth;
+    const fullRun = run?.id === summary.runId ? run : loadRunById(summary.runId);
+    const c = summary.counts;
+    const firstPending = fullRun
+      ? fullRun.cases.find((snap) => deriveCaseStatus(snap.steps, fullRun.executions[snap.caseId]) === 'pending')
+      : undefined;
+    const firstPendingText = !fullRun
+      ? c.pending === 0
+        ? 'none'
+        : 'unavailable'
+      : firstPending
+        ? `${firstPending.caseId} - ${firstPending.titleSnapshot}`
+        : 'none';
+    const fraction = formatStepProgress(summary.terminalSteps, summary.totalSteps, 0);
+    const barCells = Math.max(4, Math.min(20, w - 'Steps: '.length - fraction.length - 1));
+    return (
+      <Box flexDirection="column">
+        <Text bold color={theme.heading}>Preview</Text>
+        <Text bold color={theme.foreground}>{truncate(summary.title, w)}</Text>
+        <Text color={theme.foreground}>
+          <RunStatusTag status={summary.status} theme={theme} /> {truncate(summary.runId, Math.max(10, w - 20))}
+        </Text>
+        <Text color={theme.muted}>{truncate(`Passed: ${c.passed} · Failed: ${c.failed} · Blocked: ${c.blocked}`, w)}</Text>
+        <Text color={theme.muted}>{truncate(`Skipped: ${c.skipped} · Pending: ${c.pending} (of ${summary.totalCases})`, w)}</Text>
+        {summary.status === 'completed' ? null : (
+          <Text color={theme.muted}>Steps: {formatStepProgress(summary.terminalSteps, summary.totalSteps, barCells)}</Text>
+        )}
+        <Text color={theme.muted}>Base commit:</Text>
+        <Text color={theme.foreground}>{truncate(fullRun ? (fullRun.baseCommit ?? 'none recorded') : 'unavailable', w)}</Text>
+        <Text color={theme.muted}>First pending:</Text>
+        <Text color={theme.foreground}>{truncate(firstPendingText, w)}</Text>
+      </Box>
+    );
   }
 
   function renderRuns() {
     const [start, end] = windowRange(runIdx, runsList.length, listPageSize);
-    return (
+    const headingText = `Test Runs (newest first)${compact ? '' : ` - ${projectName}`}`;
+    const listNode = (
       <Box flexDirection="column">
         <Text bold color={theme.heading}>
-          Test Runs (newest first){compact ? '' : ` - ${projectName}`}
+          {twoPane ? truncate(headingText, listWidth) : headingText}
         </Text>
         {runsList.length === 0 ? (
           <Text color={theme.muted}>No runs yet. Press n to create a run from all cases, or run: casemanager run create</Text>
@@ -863,27 +937,40 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
             // in compact), then shrink the bar cell by cell - down to the
             // fraction alone - if the title would be squeezed below a
             // readable stub or the line would wrap. The usable width is the
-            // box inner width (lineWidth already leaves the frame/padding
-            // out, plus the 4 cells of slack the old -5 budget kept). The
-            // title truncates to its budget - truncate()'s 10-cell floor
-            // would overflow here.
+            // box inner width (listWidth already leaves the frame/padding -
+            // and the AL-21 preview pane - out, plus the 4 cells of slack the
+            // old -5 budget kept). The title truncates to its budget -
+            // truncate()'s 10-cell floor would overflow here.
             const fraction = formatStepProgress(s.terminalSteps, s.totalSteps, 0);
             const fixed = 2 + prefix.length + statusText.length + 1;
-            const usable = lineWidth + 4;
+            const usable = listWidth + 4;
             // Completed runs carry no step progress (AL-24).
             const showProgress = s.status !== 'completed';
-            let barCells = compact || !showProgress
-              ? 0
-              : Math.max(4, Math.min(20, usable - fixed - Math.min(s.title.length, 32) - countsSuffix.length - 2 - fraction.length - 1));
             let suffix = '';
             let titleText = '';
-            for (;;) {
-              suffix = showProgress ? `${countsSuffix}  ${formatStepProgress(s.terminalSteps, s.totalSteps, barCells)}` : countsSuffix;
-              const titleBudget = usable - fixed - suffix.length;
-              const shown = Math.max(3, titleBudget);
+            if (twoPane) {
+              // AL-21: the preview pane carries the highlighted run's counts
+              // and step progress, so pane list lines keep only a short
+              // counts suffix (dropped entirely when even that would squeeze
+              // the title out) - the full suffix above cannot fit id +
+              // status + title in a pane this narrow and would wrap.
+              let paneSuffix = ` (${c.passed}/${s.totalCases} passed${c.failed ? `, ${c.failed} failed` : ''}, ${c.pending} pending)`;
+              if (usable - fixed - paneSuffix.length < 10) paneSuffix = '';
+              suffix = paneSuffix;
+              const shown = Math.max(3, usable - fixed - suffix.length);
               titleText = s.title.length <= shown ? s.title : `${s.title.slice(0, Math.max(0, shown - 3))}...`;
-              if (barCells === 0 || titleBudget >= 6) break;
-              barCells -= 1;
+            } else {
+              let barCells = compact || !showProgress
+                ? 0
+                : Math.max(4, Math.min(20, usable - fixed - Math.min(s.title.length, 32) - countsSuffix.length - 2 - fraction.length - 1));
+              for (;;) {
+                suffix = showProgress ? `${countsSuffix}  ${formatStepProgress(s.terminalSteps, s.totalSteps, barCells)}` : countsSuffix;
+                const titleBudget = usable - fixed - suffix.length;
+                const shown = Math.max(3, titleBudget);
+                titleText = s.title.length <= shown ? s.title : `${s.title.slice(0, Math.max(0, shown - 3))}...`;
+                if (barCells === 0 || titleBudget >= 6) break;
+                barCells -= 1;
+              }
             }
             return (
               <Text key={s.runId} bold={idx === runIdx} color={idx === runIdx ? theme.selection : theme.foreground}>
@@ -899,14 +986,18 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         )}
       </Box>
     );
+    const highlighted = runsList[runIdx];
+    return twoPaneLayout(listNode, highlighted ? renderRunPreview(highlighted) : null);
   }
 
   function renderGlobalCases() {
+    const width = listWidth;
     const [start, end] = windowRange(globalCaseIdx, filteredGlobalCases.length, listPageSize);
-    return (
+    const headingText = `Test Cases (${globalCases.length})${compact ? '' : ` - ${projectName}`}`;
+    const listNode = (
       <Box flexDirection="column">
         <Text bold color={theme.heading}>
-          Test Cases ({globalCases.length}){compact ? '' : ` - ${projectName}`}
+          {twoPane ? truncate(headingText, listWidth) : headingText}
         </Text>
         {searchMode || searchText ? <Text color={theme.muted}>{searchMode ? `Filter: ${searchText}_ (enter/esc done)` : `Filter: ${searchText}`}</Text> : null}
         {filteredGlobalCases.length === 0 ? (
@@ -917,33 +1008,53 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
             return (
               <Text key={c.id} bold={idx === globalCaseIdx} color={idx === globalCaseIdx ? theme.selection : theme.foreground}>
                 {idx === globalCaseIdx ? '> ' : '  '}
-                {truncate(`${c.id} [${c.suite}]${c.tags.length ? ` (${c.tags.join(', ')})` : ''} ${c.title} - ${c.steps.length} step(s)`, lineWidth - 4)}
+                {truncate(`${c.id} [${c.suite}]${c.tags.length ? ` (${c.tags.join(', ')})` : ''} ${c.title} - ${c.steps.length} step(s)`, width - 4)}
               </Text>
             );
           })
         )}
       </Box>
     );
+    return twoPaneLayout(listNode, renderCasePreview());
   }
 
   function renderCaseView() {
     if (!currentGlobalCase) return <Text color={theme.foreground}>No case selected.</Text>;
-    const c = currentGlobalCase;
+    return renderCaseViewBody(currentGlobalCase, lineWidth, false);
+  }
+
+  function renderCasePreview() {
+    if (!currentGlobalCase) return null;
+    return (
+      <Box flexDirection="column">
+        <Text bold color={theme.heading}>Preview</Text>
+        {renderCaseViewBody(currentGlobalCase, previewTextWidth, true)}
+      </Box>
+    );
+  }
+
+  /**
+   * Case definition body shared by the full case view and the AL-21 preview
+   * pane. The preview fits steps to the terminal height and drops the
+   * project line and the read-only footer.
+   */
+  function renderCaseViewBody(c: TestCase, width: number, preview: boolean) {
     const preItems = c.preconditions ?? [];
     // Precondition heading + items, plus the Steps heading when the block is shown.
     const preLines = preItems.length ? preItems.length + 2 : 0;
     const stepLines = (step: TestCase['steps'][number]): number => {
       if (!wrapOn) return 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0);
       return (
-        wrapText(step.action, Math.max(10, lineWidth - 4 - step.id.length)).length +
-        (step.expected ? wrapText(step.expected, Math.max(10, lineWidth - 16)).length : 0) +
-        (step.command ? wrapText(step.command, Math.max(10, lineWidth - 16)).length : 0)
+        wrapText(step.action, Math.max(10, width - 4 - step.id.length)).length +
+        (step.expected ? wrapText(step.expected, Math.max(10, width - 16)).length : 0) +
+        (step.command ? wrapText(step.command, Math.max(10, width - 16)).length : 0)
       );
     };
     // Headings + preconditions + the trailing notes take the rest of the budget.
-    const [start, end] = wrapOn
-      ? fitRangeFromStart(c.steps.length, Math.max(1, stepLineBudget - 4 - preLines), (i) => stepLines(c.steps[i]!))
-      : windowRange(0, c.steps.length, listPageSize);
+    const [start, end] =
+      preview || wrapOn
+        ? fitRangeFromStart(c.steps.length, Math.max(1, stepLineBudget - 4 - preLines), (i) => stepLines(c.steps[i]!))
+        : windowRange(0, c.steps.length, listPageSize);
     const field = (prefix: string, body: string, color: string | undefined, wrapWidth: number, nonWrapMax: number, key: string) => {
       if (!wrapOn) {
         return (
@@ -963,57 +1074,58 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     };
     return (
       <Box flexDirection="column">
-        <Text bold color={theme.heading}>{truncate(`${c.id} - ${c.title}`, lineWidth - 4)}</Text>
+        <Text bold color={theme.heading}>{truncate(`${c.id} - ${c.title}`, width - 4)}</Text>
         <Text color={theme.muted}>
           Suite: {c.suite}
           {c.tags.length ? `  Tags: ${c.tags.join(', ')}` : ''}
         </Text>
-        {compact ? null : (
-          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
+        {compact || preview ? null : (
+          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, width - 12))})</Text>
         )}
         {preItems.length ? <Text bold color={theme.heading}>Preconditions:</Text> : null}
-        {preItems.map((p) => field(`  - ${p.id}: `, p.text, theme.foreground, lineWidth - 16, lineWidth - 16, `pre-${p.id}`))}
+        {preItems.map((p) => field(`  - ${p.id}: `, p.text, theme.foreground, width - 16, width - 16, `pre-${p.id}`))}
         {preItems.length ? <Text bold color={theme.heading}>Steps:</Text> : null}
         {c.steps.slice(start, end).map((step) => (
           <Box key={step.id} flexDirection="column">
-            {field(`  ${step.id}: `, step.action, theme.foreground, lineWidth - 4 - step.id.length, lineWidth - 12, 'action')}
-            {step.expected ? field('      expected: ', step.expected, theme.muted, lineWidth - 16, lineWidth - 16, 'expected') : null}
-            {step.command ? field('      command: ', step.command, theme.command, lineWidth - 16, lineWidth - 16, 'command') : null}
+            {field(`  ${step.id}: `, step.action, theme.foreground, width - 4 - step.id.length, width - 12, 'action')}
+            {step.expected ? field('      expected: ', step.expected, theme.muted, width - 16, width - 16, 'expected') : null}
+            {step.command ? field('      command: ', step.command, theme.command, width - 16, width - 16, 'command') : null}
           </Box>
         ))}
         {end < c.steps.length ? <Text color={theme.muted}>... and {c.steps.length - end} more step(s) in the case file</Text> : null}
-        <Text color={theme.muted}>Read-only view. To execute this case, open a run from Test Runs.</Text>
+        {preview ? null : <Text color={theme.muted}>Read-only view. To execute this case, open a run from Test Runs.</Text>}
       </Box>
     );
   }
 
   function renderRunCases() {
     if (!run) return <Text color={theme.foreground}>Loading run...</Text>;
+    const width = listWidth;
     const [start, end] = windowRange(caseIdx, filteredCases.length, listPageSize);
     const summary = summarizeRun(run);
     const c = summary.counts;
     const countsText = ` - ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending (of ${summary.totalCases})`;
-    const countsBudget = Math.max(10, lineWidth - (4 + run.status.length));
+    const countsBudget = Math.max(10, width - (4 + run.status.length));
     // Compact keeps the fraction on the counts line (truncating the counts,
     // never the fraction); wider layouts get their own Steps line below.
     const countsLine =
       compact && run.status !== 'completed'
         ? `${truncate(countsText, Math.max(4, countsBudget - formatStepProgress(summary.terminalSteps, summary.totalSteps, 0).length - 3))} - ${formatStepProgress(summary.terminalSteps, summary.totalSteps, 0)}`
         : truncate(countsText, countsBudget);
-    return (
+    const listNode = (
       <Box flexDirection="column">
         <Text bold color={theme.heading}>
-          Run {run.id} - {truncate(run.title, Math.max(10, lineWidth - 44))}
+          Run {run.id} - {truncate(run.title, Math.max(10, width - 44))}
         </Text>
         <Text color={theme.muted}>
           <RunStatusTag status={run.status} theme={theme} />
           {countsLine}
         </Text>
         {compact || run.status === 'completed' ? null : (
-          <Text color={theme.muted}>Steps: {stepProgressText(summary, 'Steps: '.length)}</Text>
+          <Text color={theme.muted}>Steps: {stepProgressText(summary, 'Steps: '.length, width)}</Text>
         )}
         {compact ? null : (
-          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
+          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(10, width - 12 - projectName.length))})</Text>
         )}
         {searchMode || searchText ? <Text color={theme.muted}>{searchMode ? `Filter: ${searchText}_ (enter/esc done)` : `Filter: ${searchText}`}</Text> : null}
         {run.preconditions?.length ? (
@@ -1023,7 +1135,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
               const check = run.preconditionChecks?.[p.id];
               return (
                 <React.Fragment key={p.id}>
-                  {renderPreconditionLine(!!check, p.id, p.text, i === runPreIdx, check?.checkedBy ? ` (${check.checkedBy})` : '')}
+                  {renderPreconditionLine(!!check, p.id, p.text, i === runPreIdx, check?.checkedBy ? ` (${check.checkedBy})` : '', width)}
                 </React.Fragment>
               );
             })}
@@ -1040,18 +1152,52 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
             return (
               <Text key={snap.caseId} bold={selected} color={selected ? theme.selection : theme.foreground}>
                 {selected ? '> ' : '  '}
-                <StatusTag status={derived} theme={theme} /> {truncate(`${snap.caseId} - ${snap.titleSnapshot}`, lineWidth - 12)}
+                <StatusTag status={derived} theme={theme} /> {truncate(`${snap.caseId} - ${snap.titleSnapshot}`, width - 12)}
               </Text>
             );
           })
         )}
       </Box>
     );
+    return twoPaneLayout(listNode, renderRunCasePreview());
   }
 
   function renderDetail() {
     if (!run || !currentCase) return <Text color={theme.foreground}>No case selected.</Text>;
-    const execution = run.executions[currentCase.caseId];
+    return renderRunCaseBody(currentCase, run.executions[currentCase.caseId], lineWidth, {
+      selectedStep: stepIdx,
+      selectedPre: casePreIdx,
+      showProject: !compact,
+    });
+  }
+
+  function renderRunCasePreview() {
+    if (!run || !currentCase) return null;
+    return (
+      <Box flexDirection="column">
+        <Text bold color={theme.heading}>Preview</Text>
+        {renderRunCaseBody(currentCase, run.executions[currentCase.caseId], previewTextWidth, {
+          selectedStep: -1,
+          selectedPre: null,
+          showProject: false,
+        })}
+      </Box>
+    );
+  }
+
+  /**
+   * Run-case detail body shared by the detail screen and the AL-21 preview
+   * pane. The pane has no cursor of its own: selectedStep -1 anchors the
+   * fit at the first step and nothing renders selected.
+   */
+  function renderRunCaseBody(
+    currentCase: RunCaseSnapshot,
+    execution: CaseExecution | undefined,
+    width: number,
+    opts: { selectedStep: number; selectedPre: number | null; showProject: boolean },
+  ) {
+    const stepIdx = opts.selectedStep;
+    const casePreIdx = opts.selectedPre;
     const derived = deriveCaseStatus(currentCase.steps, execution);
     const stepLines = (step: TestCase['steps'][number]): number => {
       const stepExec = execution?.steps[step.id];
@@ -1059,10 +1205,10 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         return 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0) + (stepExec?.note ? 1 : 0) + (stepExec?.commandRun ? 1 : 0);
       }
       return (
-        wrapText(step.action, Math.max(10, lineWidth - 18)).length +
-        (step.expected ? wrapText(step.expected, Math.max(10, lineWidth - 18)).length : 0) +
-        (step.command ? wrapText(step.command, Math.max(10, lineWidth - 18)).length : 0) +
-        (stepExec?.note ? wrapText(stepExec.note, Math.max(10, lineWidth - 18)).length : 0) +
+        wrapText(step.action, Math.max(10, width - 18)).length +
+        (step.expected ? wrapText(step.expected, Math.max(10, width - 18)).length : 0) +
+        (step.command ? wrapText(step.command, Math.max(10, width - 18)).length : 0) +
+        (stepExec?.note ? wrapText(stepExec.note, Math.max(10, width - 18)).length : 0) +
         (stepExec?.commandRun ? 1 : 0)
       );
     };
@@ -1080,34 +1226,38 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         return (
           <Text key={key} color={color}>
             {prefix}
-            {truncate(body, Math.max(10, lineWidth - prefix.length - 2))}
+            {truncate(body, Math.max(10, width - prefix.length - 2))}
           </Text>
         );
       }
       const indent = ' '.repeat(prefix.length);
-      return wrapText(body, Math.max(10, lineWidth - prefix.length - 2)).map((line, i) => (
+      return wrapText(body, Math.max(10, width - prefix.length - 2)).map((line, i) => (
         <Text key={`${key}-${i}`} color={color}>
           {i === 0 ? prefix : indent}
           {line}
         </Text>
       ));
     };
+    // Manual slice, not truncate(): its 10-cell floor would push the heading
+    // past a narrow preview pane when the case id is long.
+    const titleBudget = width - (`${STATUS_SHAPES[derived]} [${STATUS_LABELS[derived]}]`.length + 1 + currentCase.caseId.length + 3);
+    const shownTitle =
+      currentCase.titleSnapshot.length <= titleBudget
+        ? currentCase.titleSnapshot
+        : `${currentCase.titleSnapshot.slice(0, Math.max(0, titleBudget - 3))}...`;
     return (
       <Box flexDirection="column">
         <Text bold color={theme.heading}>
           <StatusTag status={derived} theme={theme} /> {currentCase.caseId} -{' '}
-          {truncate(
-            currentCase.titleSnapshot,
-            Math.max(10, lineWidth - (`${STATUS_SHAPES[derived]} [${STATUS_LABELS[derived]}]`.length + 1 + currentCase.caseId.length + 3)),
-          )}
+          {shownTitle}
         </Text>
         <Text color={theme.muted}>
           Suite: {currentCase.suite}
           {currentCase.tags.length ? `  Tags: ${currentCase.tags.join(', ')}` : ''}
         </Text>
-        {compact ? null : (
-          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
-        )}
+        {opts.showProject ? (
+          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, width - 12))})</Text>
+        ) : null}
         {casePreItems.length ? (
           <Box flexDirection="column">
             <Text bold color={theme.heading}>Preconditions:</Text>
@@ -1115,7 +1265,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
               const check = execution?.preconditions?.[p.id];
               return (
                 <React.Fragment key={p.id}>
-                  {renderPreconditionLine(!!check, p.id, p.text, i === casePreIdx, check?.checkedBy ? ` (${check.checkedBy})` : '')}
+                  {renderPreconditionLine(!!check, p.id, p.text, i === casePreIdx, check?.checkedBy ? ` (${check.checkedBy})` : '', width)}
                 </React.Fragment>
               );
             })}
@@ -1128,7 +1278,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
           const status = stepExec?.status ?? 'pending';
           const selected = idx === stepIdx && casePreIdx === null;
           const actionPrefix = `${step.id}: `;
-          const actionLines = wrapOn ? wrapText(step.action, Math.max(10, lineWidth - 18)) : [truncate(step.action, Math.max(10, lineWidth - 18))];
+          const actionLines = wrapOn ? wrapText(step.action, Math.max(10, width - 18)) : [truncate(step.action, Math.max(10, width - 18))];
           return (
             <Box key={step.id} flexDirection="column">
               <Text bold={selected} color={selected ? theme.selection : theme.foreground}>
@@ -1161,14 +1311,14 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         ) : null}
         {execution?.note ? (
           wrapOn ? (
-            wrapText(execution.note, Math.max(10, lineWidth - 12)).map((line, i) => (
+            wrapText(execution.note, Math.max(10, width - 12)).map((line, i) => (
               <Text key={`case-note-${i}`} color={theme.foreground}>
                 {i === 0 ? 'Case note: ' : '           '}
                 {line}
               </Text>
             ))
           ) : (
-            <Text color={theme.foreground}>Case note: {truncate(execution.note, lineWidth - 12)}</Text>
+            <Text color={theme.foreground}>Case note: {truncate(execution.note, width - 12)}</Text>
           )
         ) : null}
       </Box>
