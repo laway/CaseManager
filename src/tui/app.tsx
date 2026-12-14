@@ -4,7 +4,20 @@ import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
 import { CaseManager, deriveCaseStatus, summarizeRun, type RunSummary } from '../core/manager.js';
 import { checkForUpdate } from '../core/update.js';
-import type { CommandRun, Status, TerminalStatus, TestCase, TestRun } from '../core/types.js';
+import type { CommandRun, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
+import {
+  RUN_STATUS_SHAPES,
+  STATUS_SHAPES,
+  THEMES,
+  TUI_THEME_ENV,
+  fitRangeFromStart,
+  fitStepRange,
+  isCompactTerminal,
+  nextTheme,
+  resolveThemeName,
+  wrapText,
+  type TuiTheme,
+} from './theme.js';
 
 type Screen = 'runs' | 'cases' | 'runCases' | 'caseView' | 'detail' | 'confirm' | 'output' | 'note';
 type PendingConfirm = { kind: 'command' } | { kind: 'mark-case'; status: TerminalStatus } | null;
@@ -12,19 +25,21 @@ type PendingMark = { scope: 'step' | 'case'; status: TerminalStatus; returnTo: '
 
 const STATUS_LABELS: Record<Status, string> = { pending: 'PEND', passed: 'PASS', failed: 'FAIL', blocked: 'BLOCK', skipped: 'SKIP' };
 
-const STATUS_COLORS: Record<Status, string> = {
-  pending: 'gray',
-  passed: 'green',
-  failed: 'red',
-  blocked: 'yellow',
-  skipped: 'gray',
-};
-
-/** Text label stays the signal; colour is reinforcement, never the only cue. */
-function StatusTag({ status }: { status: Status }) {
+/** Shape + text label stay the signal; the theme colour is reinforcement, never the only cue. */
+function StatusTag({ status, theme }: { status: Status; theme: TuiTheme }) {
+  const bold = status === 'passed' || status === 'failed' || status === 'blocked';
   return (
-    <Text color={STATUS_COLORS[status]} bold={status === 'passed' || status === 'failed' || status === 'blocked'}>
-      {`[${STATUS_LABELS[status]}]`}
+    <Text color={theme.status[status]} bold={bold}>
+      {`${STATUS_SHAPES[status]} [${STATUS_LABELS[status]}]`}
+    </Text>
+  );
+}
+
+function RunStatusTag({ status, theme }: { status: RunStatus; theme: TuiTheme }) {
+  const color = status === 'completed' ? theme.status.passed : status === 'in-progress' ? theme.status.blocked : theme.status.pending;
+  return (
+    <Text color={color} bold={status !== 'pending'}>
+      {`${RUN_STATUS_SHAPES[status]} [${status}]`}
     </Text>
   );
 }
@@ -82,9 +97,12 @@ function loadBoot(manager: CaseManager, initialRunId?: string): BootData {
 export interface TuiProps {
   manager: CaseManager;
   initialRunId?: string;
+  initialTheme?: string;
 }
 
-export function App({ manager, initialRunId }: TuiProps) {
+type CompactMode = 'auto' | boolean;
+
+export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   const { exit } = useApp();
   const { stdout } = useStdout();
   const size = stdout as unknown as { columns?: number; rows?: number } | undefined;
@@ -113,6 +131,35 @@ export function App({ manager, initialRunId }: TuiProps) {
   const [noteText, setNoteText] = useState('');
   const [running, setRunning] = useState(false);
   const [lastCommandRun, setLastCommandRun] = useState<CommandRun | null>(null);
+
+  // Display settings (AL-19): theme/wrap/compact start from the App prop,
+  // CASEMANAGER_TUI_THEME, then .casemanager/config.json, then defaults.
+  // The t/c/w keys override them for this session only (nothing is written).
+  const [themeName, setThemeName] = useState<TuiThemeName>(() => {
+    let configTheme: string | undefined;
+    try {
+      configTheme = manager.loadConfig().tuiTheme;
+    } catch {
+      configTheme = undefined;
+    }
+    return resolveThemeName({ explicit: initialTheme, env: process.env[TUI_THEME_ENV], config: configTheme });
+  });
+  const theme = THEMES[themeName];
+  const [wrapOn, setWrapOn] = useState<boolean>(() => {
+    try {
+      return manager.loadConfig().tuiWrap ?? false;
+    } catch {
+      return false;
+    }
+  });
+  const [compactMode, setCompactMode] = useState<CompactMode>(() => {
+    try {
+      return manager.loadConfig().tuiCompact ?? 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const compact = compactMode === 'auto' ? isCompactTerminal(termCols, termRows) : compactMode;
 
   const [updateNoticeVersion, setUpdateNoticeVersion] = useState<string | null>(null);
 
@@ -379,6 +426,23 @@ export function App({ manager, initialRunId }: TuiProps) {
       return;
     }
 
+    // Display settings, session-only: t cycles the theme (the whole TUI
+    // re-renders in the new colours), c cycles compact auto/forced on/forced
+    // off, w toggles text wrapping on detail/case screens. Note and search
+    // input never reach here, so typing these letters still works there.
+    if (input === 't') {
+      setThemeName((v) => nextTheme(v));
+      return;
+    }
+    if (input === 'c') {
+      setCompactMode((v) => (v === 'auto' ? true : v === true ? false : 'auto'));
+      return;
+    }
+    if (input === 'w') {
+      setWrapOn((v) => !v);
+      return;
+    }
+
     if (screen === 'confirm') {
       if (input === 'y' || input === 'Y' || key.return) {
         const pending = pendingConfirm;
@@ -543,20 +607,29 @@ export function App({ manager, initialRunId }: TuiProps) {
     }
   });
 
-  const lineWidth = Math.max(20, termCols - 8);
+  const padX = compact ? 0 : 1;
+  const lineWidth = Math.max(20, compact ? termCols - 4 : termCols - 8);
+  // Lines available for step blocks in detail/case views: the fixed chrome
+  // (top bar, footer, borders, headings, the "...more" line, a possible error
+  // line) leaves the rest of the terminal height for steps.
+  const stepLineBudget = Math.max(3, termRows - 10);
 
   function renderTopBar() {
+    // Tabs take 27 columns; "CaseManager - " plus the theme label the rest.
+    const projectBudget = Math.max(6, termCols - 2 * padX - 27 - 14 - (3 + themeName.length));
+    const shownProject = truncate(projectName, projectBudget);
     return (
-      <Box flexDirection="row" justifyContent="space-between" paddingX={1}>
+      <Box flexDirection="row" justifyContent="space-between" paddingX={padX}>
         <Box flexDirection="row">
-          <Text bold color="cyan">CaseManager</Text>
-          <Text dimColor> - {projectName}</Text>
-          {updateNoticeVersion ? <Text color="yellow"> - update v{updateNoticeVersion} available</Text> : null}
+          <Text bold color={theme.heading}>CaseManager</Text>
+          <Text color={theme.muted}> - {shownProject}</Text>
+          <Text color={theme.muted}> · {themeName}</Text>
+          {updateNoticeVersion ? <Text color={theme.warning}> - update v{updateNoticeVersion} available</Text> : null}
         </Box>
         <Box flexDirection="row">
-          {onCasesTab ? <Text dimColor>Test Runs</Text> : <Text bold inverse color="cyan">[Test Runs]</Text>}
+          {onCasesTab ? <Text color={theme.muted}>Test Runs</Text> : <Text bold inverse color={theme.selection}>[Test Runs]</Text>}
           <Text>  </Text>
-          {onCasesTab ? <Text bold inverse color="cyan">[Test Cases]</Text> : <Text dimColor>Test Cases</Text>}
+          {onCasesTab ? <Text bold inverse color={theme.selection}>[Test Cases]</Text> : <Text color={theme.muted}>Test Cases</Text>}
         </Box>
       </Box>
     );
@@ -565,15 +638,15 @@ export function App({ manager, initialRunId }: TuiProps) {
   function hintsForScreen(): string {
     switch (screen) {
       case 'runs':
-        return 'up/down - enter - n new - d duplicate - Tab Cases - ? - q';
+        return 'up/down - enter - n new - d duplicate - Tab Cases - t theme - ? - q';
       case 'cases':
-        return 'up/down - enter view - / filter - Tab Test Runs - ? help - q quit';
+        return 'up/down - enter view - / filter - Tab Test Runs - t theme - ? help - q quit';
       case 'caseView':
-        return 'esc back - Tab Test Runs - ? help - q quit';
+        return 'esc back - w wrap - t theme - Tab Test Runs - ? help - q quit';
       case 'runCases':
-        return 'enter open - p pass - f fail - u reset - Tab Cases - esc - q';
+        return 'enter open - p pass - f fail - u reset - Tab Cases - t theme - esc - q';
       case 'detail':
-        return 'p/f/b/s mark - u/U reset - P/F case - r run - esc - q';
+        return 'p/f/b/s mark - u/U reset - P/F case - r run - w wrap - t theme - esc - q';
       case 'confirm':
         return 'y confirm - n/esc cancel';
       case 'output':
@@ -584,31 +657,43 @@ export function App({ manager, initialRunId }: TuiProps) {
   }
 
   function renderFooter() {
+    if (compact) {
+      // Small terminal: the hints get the whole row (the project path in the
+      // top bar and headings already says where we are).
+      return (
+        <Box flexDirection="row" paddingX={padX}>
+          <Text color={theme.muted}>{truncate(hintsForScreen(), Math.max(10, termCols - 2 * padX))}</Text>
+        </Box>
+      );
+    }
     const projectPathText = truncate(manager.projectRoot, 34);
     const rightWidth = projectName.length + 1 + projectPathText.length;
     const hints = truncate(hintsForScreen(), Math.max(20, termCols - rightWidth - 6));
     return (
-      <Box flexDirection="row" justifyContent="space-between" paddingX={1}>
-        <Text dimColor>{hints}</Text>
+      <Box flexDirection="row" justifyContent="space-between" paddingX={padX}>
+        <Text color={theme.muted}>{hints}</Text>
         <Text>
-          <Text bold color="cyan">{projectName}</Text>
-          <Text dimColor>{` ${projectPathText}`}</Text>
+          <Text bold color={theme.heading}>{projectName}</Text>
+          <Text color={theme.muted}>{` ${projectPathText}`}</Text>
         </Text>
       </Box>
     );
   }
 
   function renderHelp() {
+    const compactLabel = compactMode === 'auto' ? `auto (${compact ? 'on' : 'off'})` : compactMode ? 'on' : 'off';
     return (
       <Box flexDirection="column">
-        <Text bold color="cyan">Help</Text>
-        <Text>Tab - switch between Test Runs and Test Cases (on list screens)</Text>
-        <Text>up/down move - enter open/confirm - esc back/cancel - q quit - ? close help</Text>
-        <Text>Test Runs: n new run (from all cases), d duplicate highlighted run, / filter cases inside a run</Text>
-        <Text>Inside a run: p pass case / f fail case (note) / u reset case right from the list - marks advance to the next case</Text>
-        <Text>Test Cases: / filter cases, enter views a case definition (read-only)</Text>
-        <Text>Case detail: p/f/b/s mark step (advances) - u reset step - P/F whole case - U reset case - r run command</Text>
-        <Text>All changes are written immediately to .casemanager JSON files.</Text>
+        <Text bold color={theme.heading}>Help</Text>
+        <Text color={theme.foreground}>Tab - switch between Test Runs and Test Cases (on list screens)</Text>
+        <Text color={theme.foreground}>up/down move - enter open/confirm - esc back/cancel - q quit - ? close help</Text>
+        <Text color={theme.foreground}>Test Runs: n new run (from all cases), d duplicate highlighted run, / filter cases inside a run</Text>
+        <Text color={theme.foreground}>Inside a run: p pass case / f fail case (note) / u reset case right from the list - marks advance to the next case</Text>
+        <Text color={theme.foreground}>Test Cases: / filter cases, enter views a case definition (read-only)</Text>
+        <Text color={theme.foreground}>Case detail: p/f/b/s mark step (advances) - u reset step - P/F whole case - U reset case - r run command</Text>
+        <Text color={theme.foreground}>Display: t cycles 9 themes (dark, light, high-contrast, colourblind-safe, solarized-dark, solarized-light, nord, dracula, catppuccin) - c compact - w wrap</Text>
+        <Text color={theme.muted}>{truncate(`Now: theme=${themeName} · compact=${compactLabel} · wrap=${wrapOn ? 'on' : 'off'} (session only; defaults: config tuiTheme/tuiCompact/tuiWrap, env ${TUI_THEME_ENV})`, lineWidth)}</Text>
+        <Text color={theme.foreground}>All changes are written immediately to .casemanager JSON files.</Text>
       </Box>
     );
   }
@@ -617,24 +702,23 @@ export function App({ manager, initialRunId }: TuiProps) {
     const [start, end] = windowRange(runIdx, runsList.length, listPageSize);
     return (
       <Box flexDirection="column">
-        <Text bold color="cyan">Test Runs (newest first) - {projectName}</Text>
+        <Text bold color={theme.heading}>
+          Test Runs (newest first){compact ? '' : ` - ${projectName}`}
+        </Text>
         {runsList.length === 0 ? (
-          <Text dimColor>No runs yet. Press n to create a run from all cases, or run: casemanager run create</Text>
+          <Text color={theme.muted}>No runs yet. Press n to create a run from all cases, or run: casemanager run create</Text>
         ) : (
           runsList.slice(start, end).map((s, i) => {
             const idx = start + i;
             const c = s.counts;
             const prefix = `${s.runId} `;
-            const statusText = `[${s.status}]`;
+            const statusText = `${RUN_STATUS_SHAPES[s.status]} [${s.status}]`;
             const suffix = ` (${c.passed}/${s.totalCases} passed, ${c.failed} failed, ${c.pending} pending)`;
-            const statusColor = s.status === 'completed' ? 'green' : s.status === 'in-progress' ? 'yellow' : 'gray';
             return (
-              <Text key={s.runId} bold={idx === runIdx} color={idx === runIdx ? 'cyan' : undefined}>
+              <Text key={s.runId} bold={idx === runIdx} color={idx === runIdx ? theme.selection : theme.foreground}>
                 {idx === runIdx ? '> ' : '  '}
                 {prefix}
-                <Text color={idx === runIdx ? undefined : statusColor} bold={idx !== runIdx}>
-                  {statusText}
-                </Text>
+                <RunStatusTag status={s.status} theme={theme} />
                 {' '}
                 {truncate(s.title, Math.max(6, lineWidth - prefix.length - statusText.length - suffix.length - 5))}
                 {suffix}
@@ -650,15 +734,17 @@ export function App({ manager, initialRunId }: TuiProps) {
     const [start, end] = windowRange(globalCaseIdx, filteredGlobalCases.length, listPageSize);
     return (
       <Box flexDirection="column">
-        <Text bold color="cyan">Test Cases ({globalCases.length}) - {projectName}</Text>
-        {searchMode || searchText ? <Text dimColor>{searchMode ? `Filter: ${searchText}_ (enter/esc done)` : `Filter: ${searchText}`}</Text> : null}
+        <Text bold color={theme.heading}>
+          Test Cases ({globalCases.length}){compact ? '' : ` - ${projectName}`}
+        </Text>
+        {searchMode || searchText ? <Text color={theme.muted}>{searchMode ? `Filter: ${searchText}_ (enter/esc done)` : `Filter: ${searchText}`}</Text> : null}
         {filteredGlobalCases.length === 0 ? (
-          <Text dimColor>{globalCases.length === 0 ? 'No cases yet. Create one with: casemanager case create --file <case.json>' : 'No cases match the filter.'}</Text>
+          <Text color={theme.muted}>{globalCases.length === 0 ? 'No cases yet. Create one with: casemanager case create --file <case.json>' : 'No cases match the filter.'}</Text>
         ) : (
           filteredGlobalCases.slice(start, end).map((c, i) => {
             const idx = start + i;
             return (
-              <Text key={c.id} bold={idx === globalCaseIdx} color={idx === globalCaseIdx ? 'cyan' : undefined}>
+              <Text key={c.id} bold={idx === globalCaseIdx} color={idx === globalCaseIdx ? theme.selection : theme.foreground}>
                 {idx === globalCaseIdx ? '> ' : '  '}
                 {truncate(`${c.id} [${c.suite}]${c.tags.length ? ` (${c.tags.join(', ')})` : ''} ${c.title} - ${c.steps.length} step(s)`, lineWidth - 4)}
               </Text>
@@ -670,59 +756,93 @@ export function App({ manager, initialRunId }: TuiProps) {
   }
 
   function renderCaseView() {
-    if (!currentGlobalCase) return <Text>No case selected.</Text>;
+    if (!currentGlobalCase) return <Text color={theme.foreground}>No case selected.</Text>;
     const c = currentGlobalCase;
-    const [start, end] = windowRange(0, c.steps.length, listPageSize);
+    const preLines = c.preconditions ? (wrapOn ? wrapText(c.preconditions, Math.max(10, lineWidth - 16)).length : 1) : 0;
+    const stepLines = (step: TestCase['steps'][number]): number => {
+      if (!wrapOn) return 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0);
+      return (
+        wrapText(step.action, Math.max(10, lineWidth - 4 - step.id.length)).length +
+        (step.expected ? wrapText(step.expected, Math.max(10, lineWidth - 16)).length : 0) +
+        (step.command ? wrapText(step.command, Math.max(10, lineWidth - 16)).length : 0)
+      );
+    };
+    // Headings + preconditions + the trailing notes take the rest of the budget.
+    const [start, end] = wrapOn
+      ? fitRangeFromStart(c.steps.length, Math.max(1, stepLineBudget - 4 - preLines), (i) => stepLines(c.steps[i]!))
+      : windowRange(0, c.steps.length, listPageSize);
+    const field = (prefix: string, body: string, color: string | undefined, wrapWidth: number, nonWrapMax: number, key: string) => {
+      if (!wrapOn) {
+        return (
+          <Text key={key} color={color}>
+            {prefix}
+            {truncate(body, Math.max(10, nonWrapMax))}
+          </Text>
+        );
+      }
+      const indent = ' '.repeat(prefix.length);
+      return wrapText(body, Math.max(10, wrapWidth)).map((line, i) => (
+        <Text key={`${key}-${i}`} color={color}>
+          {i === 0 ? prefix : indent}
+          {line}
+        </Text>
+      ));
+    };
     return (
       <Box flexDirection="column">
-        <Text bold color="cyan">{truncate(`${c.id} - ${c.title}`, lineWidth - 4)}</Text>
-        <Text dimColor>
+        <Text bold color={theme.heading}>{truncate(`${c.id} - ${c.title}`, lineWidth - 4)}</Text>
+        <Text color={theme.muted}>
           Suite: {c.suite}
           {c.tags.length ? `  Tags: ${c.tags.join(', ')}` : ''}
         </Text>
-        <Text dimColor>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
-        {c.preconditions ? <Text>Preconditions: {truncate(c.preconditions, lineWidth - 16)}</Text> : null}
+        {compact ? null : (
+          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
+        )}
+        {c.preconditions ? field('Preconditions: ', c.preconditions, theme.foreground, lineWidth - 16, lineWidth - 16, 'pre') : null}
         {c.steps.slice(start, end).map((step) => (
           <Box key={step.id} flexDirection="column">
-            <Text>
-              {'  '}
-              {step.id}: {truncate(step.action, lineWidth - 12)}
-            </Text>
-            {step.expected ? <Text dimColor>      expected: {truncate(step.expected, lineWidth - 16)}</Text> : null}
-            {step.command ? <Text color="yellow">      command: {truncate(step.command, lineWidth - 16)}</Text> : null}
+            {field(`  ${step.id}: `, step.action, theme.foreground, lineWidth - 4 - step.id.length, lineWidth - 12, 'action')}
+            {step.expected ? field('      expected: ', step.expected, theme.muted, lineWidth - 16, lineWidth - 16, 'expected') : null}
+            {step.command ? field('      command: ', step.command, theme.command, lineWidth - 16, lineWidth - 16, 'command') : null}
           </Box>
         ))}
-        {end < c.steps.length ? <Text dimColor>... and {c.steps.length - end} more step(s) in the case file</Text> : null}
-        <Text dimColor>Read-only view. To execute this case, open a run from Test Runs.</Text>
+        {end < c.steps.length ? <Text color={theme.muted}>... and {c.steps.length - end} more step(s) in the case file</Text> : null}
+        <Text color={theme.muted}>Read-only view. To execute this case, open a run from Test Runs.</Text>
       </Box>
     );
   }
 
   function renderRunCases() {
-    if (!run) return <Text>Loading run...</Text>;
+    if (!run) return <Text color={theme.foreground}>Loading run...</Text>;
     const [start, end] = windowRange(caseIdx, filteredCases.length, listPageSize);
     const summary = summarizeRun(run);
     const c = summary.counts;
     return (
       <Box flexDirection="column">
-        <Text bold color="cyan">
+        <Text bold color={theme.heading}>
           Run {run.id} - {truncate(run.title, Math.max(10, lineWidth - 44))}
         </Text>
-        <Text dimColor>
-          Status: {run.status} - {c.passed} passed, {c.failed} failed, {c.blocked} blocked, {c.skipped} skipped, {c.pending} pending (of {summary.totalCases})
+        <Text color={theme.muted}>
+          <RunStatusTag status={run.status} theme={theme} />
+          {truncate(
+            ` - ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending (of ${summary.totalCases})`,
+            Math.max(10, lineWidth - (4 + run.status.length)),
+          )}
         </Text>
-        <Text dimColor>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
-        {searchMode || searchText ? <Text dimColor>{searchMode ? `Filter: ${searchText}_ (enter/esc done)` : `Filter: ${searchText}`}</Text> : null}
+        {compact ? null : (
+          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
+        )}
+        {searchMode || searchText ? <Text color={theme.muted}>{searchMode ? `Filter: ${searchText}_ (enter/esc done)` : `Filter: ${searchText}`}</Text> : null}
         {filteredCases.length === 0 ? (
-          <Text dimColor>No cases match.</Text>
+          <Text color={theme.muted}>No cases match.</Text>
         ) : (
           filteredCases.slice(start, end).map((snap, i) => {
             const idx = start + i;
             const derived = deriveCaseStatus(snap.steps, run.executions[snap.caseId]);
             return (
-              <Text key={snap.caseId} bold={idx === caseIdx} color={idx === caseIdx ? 'cyan' : undefined}>
+              <Text key={snap.caseId} bold={idx === caseIdx} color={idx === caseIdx ? theme.selection : theme.foreground}>
                 {idx === caseIdx ? '> ' : '  '}
-                <StatusTag status={derived} /> {truncate(`${snap.caseId} - ${snap.titleSnapshot}`, lineWidth - 10)}
+                <StatusTag status={derived} theme={theme} /> {truncate(`${snap.caseId} - ${snap.titleSnapshot}`, lineWidth - 12)}
               </Text>
             );
           })
@@ -732,35 +852,85 @@ export function App({ manager, initialRunId }: TuiProps) {
   }
 
   function renderDetail() {
-    if (!run || !currentCase) return <Text>No case selected.</Text>;
+    if (!run || !currentCase) return <Text color={theme.foreground}>No case selected.</Text>;
     const execution = run.executions[currentCase.caseId];
     const derived = deriveCaseStatus(currentCase.steps, execution);
-    const [start, end] = windowRange(stepIdx, currentCase.steps.length, listPageSize);
+    const stepLines = (step: TestCase['steps'][number]): number => {
+      const stepExec = execution?.steps[step.id];
+      if (!wrapOn) {
+        return 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0) + (stepExec?.note ? 1 : 0) + (stepExec?.commandRun ? 1 : 0);
+      }
+      return (
+        wrapText(step.action, Math.max(10, lineWidth - 18)).length +
+        (step.expected ? wrapText(step.expected, Math.max(10, lineWidth - 18)).length : 0) +
+        (step.command ? wrapText(step.command, Math.max(10, lineWidth - 18)).length : 0) +
+        (stepExec?.note ? wrapText(stepExec.note, Math.max(10, lineWidth - 18)).length : 0) +
+        (stepExec?.commandRun ? 1 : 0)
+      );
+    };
+    // Fit whole step blocks into the terminal height (selected step first),
+    // instead of rendering a full page of steps and letting Ink clip the rest.
+    const [start, end] = fitStepRange(currentCase.steps.length, stepIdx, Math.max(1, stepLineBudget - 4), (i) =>
+      stepLines(currentCase.steps[i]!),
+    );
+    const field = (prefix: string, body: string, color: string | undefined, key: string) => {
+      if (!wrapOn) {
+        return (
+          <Text key={key} color={color}>
+            {prefix}
+            {truncate(body, Math.max(10, lineWidth - prefix.length - 2))}
+          </Text>
+        );
+      }
+      const indent = ' '.repeat(prefix.length);
+      return wrapText(body, Math.max(10, lineWidth - prefix.length - 2)).map((line, i) => (
+        <Text key={`${key}-${i}`} color={color}>
+          {i === 0 ? prefix : indent}
+          {line}
+        </Text>
+      ));
+    };
     return (
       <Box flexDirection="column">
-        <Text bold color="cyan">
-          <StatusTag status={derived} /> {currentCase.caseId} - {truncate(currentCase.titleSnapshot, Math.max(10, lineWidth - 16))}
+        <Text bold color={theme.heading}>
+          <StatusTag status={derived} theme={theme} /> {currentCase.caseId} -{' '}
+          {truncate(
+            currentCase.titleSnapshot,
+            Math.max(10, lineWidth - (`${STATUS_SHAPES[derived]} [${STATUS_LABELS[derived]}]`.length + 1 + currentCase.caseId.length + 3)),
+          )}
         </Text>
-        <Text dimColor>
+        <Text color={theme.muted}>
           Suite: {currentCase.suite}
           {currentCase.tags.length ? `  Tags: ${currentCase.tags.join(', ')}` : ''}
         </Text>
-        <Text dimColor>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
+        {compact ? null : (
+          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
+        )}
         {currentCase.steps.slice(start, end).map((step, i) => {
           const idx = start + i;
           const stepExec = execution?.steps[step.id];
           const status = stepExec?.status ?? 'pending';
+          const selected = idx === stepIdx;
+          const actionPrefix = `${step.id}: `;
+          const actionLines = wrapOn ? wrapText(step.action, Math.max(10, lineWidth - 18)) : [truncate(step.action, Math.max(10, lineWidth - 18))];
           return (
             <Box key={step.id} flexDirection="column">
-              <Text bold={idx === stepIdx} color={idx === stepIdx ? 'cyan' : undefined}>
-                {idx === stepIdx ? '> ' : '  '}
-                <StatusTag status={status} /> {step.id}: {truncate(step.action, Math.max(10, lineWidth - 18))}
+              <Text bold={selected} color={selected ? theme.selection : theme.foreground}>
+                {selected ? '> ' : '  '}
+                <StatusTag status={status} theme={theme} /> {actionPrefix}
+                {actionLines[0]}
               </Text>
-              {step.expected ? <Text dimColor>      expected: {truncate(step.expected, Math.max(10, lineWidth - 18))}</Text> : null}
-              {step.command ? <Text color="yellow">      command: {truncate(step.command, Math.max(10, lineWidth - 18))}</Text> : null}
-              {stepExec?.note ? <Text dimColor>      note: {truncate(stepExec.note, Math.max(10, lineWidth - 18))}</Text> : null}
+              {actionLines.slice(1).map((line, li) => (
+                <Text key={`action-cont-${li}`} bold={selected} color={selected ? theme.selection : theme.foreground}>
+                  {' '.repeat(11 + actionPrefix.length)}
+                  {line}
+                </Text>
+              ))}
+              {step.expected ? field('      expected: ', step.expected, theme.muted, 'expected') : null}
+              {step.command ? field('      command: ', step.command, theme.command, 'command') : null}
+              {stepExec?.note ? field('      note: ', stepExec.note, theme.muted, 'note') : null}
               {stepExec?.commandRun ? (
-                <Text dimColor>
+                <Text color={theme.muted}>
                   {'      '}
                   last run: exit={stepExec.commandRun.exitCode ?? 'null'} {stepExec.commandRun.durationMs}ms{stepExec.commandRun.timedOut ? ' TIMED OUT' : ''}
                 </Text>
@@ -768,8 +938,23 @@ export function App({ manager, initialRunId }: TuiProps) {
             </Box>
           );
         })}
-        {end < currentCase.steps.length ? <Text dimColor>... steps {end + 1}-{currentCase.steps.length} below selection window</Text> : null}
-        {execution?.note ? <Text>Case note: {truncate(execution.note, lineWidth - 12)}</Text> : null}
+        {start > 0 || end < currentCase.steps.length ? (
+          <Text color={theme.muted}>
+            ... steps {start + 1}-{end} of {currentCase.steps.length} shown
+          </Text>
+        ) : null}
+        {execution?.note ? (
+          wrapOn ? (
+            wrapText(execution.note, Math.max(10, lineWidth - 12)).map((line, i) => (
+              <Text key={`case-note-${i}`} color={theme.foreground}>
+                {i === 0 ? 'Case note: ' : '           '}
+                {line}
+              </Text>
+            ))
+          ) : (
+            <Text color={theme.foreground}>Case note: {truncate(execution.note, lineWidth - 12)}</Text>
+          )
+        ) : null}
       </Box>
     );
   }
@@ -778,38 +963,46 @@ export function App({ manager, initialRunId }: TuiProps) {
     if (pendingConfirm?.kind === 'command' && currentStep?.command) {
       return (
         <Box flexDirection="column">
-          <Text bold color="cyan">Run this command?</Text>
-          <Text color="yellow">{truncate(currentStep.command, lineWidth)}</Text>
-          <Text dimColor>Working directory: {truncate(manager.projectRoot, lineWidth - 20)}</Text>
+          <Text bold color={theme.heading}>Run this command?</Text>
+          <Text color={theme.command}>{truncate(currentStep.command, lineWidth)}</Text>
+          <Text color={theme.muted}>Working directory: {truncate(manager.projectRoot, lineWidth - 20)}</Text>
         </Box>
       );
     }
     if (pendingConfirm?.kind === 'mark-case') {
       return (
         <Box flexDirection="column">
-          <Text bold color="cyan">Mark the whole case as {pendingConfirm.status}?</Text>
-          <Text dimColor>This applies the status to every step of {currentCase?.caseId}.</Text>
+          <Text bold color={theme.heading}>Mark the whole case as {pendingConfirm.status}?</Text>
+          <Text color={theme.muted}>This applies the status to every step of {currentCase?.caseId}.</Text>
         </Box>
       );
     }
-    return <Text>Nothing to confirm.</Text>;
+    return <Text color={theme.foreground}>Nothing to confirm.</Text>;
   }
 
   function renderOutput() {
-    if (running) return <Text>Running command...</Text>;
-    if (!lastCommandRun) return <Text dimColor>No command run yet.</Text>;
+    if (running) return <Text color={theme.foreground}>Running command...</Text>;
+    if (!lastCommandRun) return <Text color={theme.muted}>No command run yet.</Text>;
     const lines = lastCommandRun.output ? lastCommandRun.output.split('\n') : [];
     const shown = lines.slice(0, Math.max(5, listPageSize + 2));
     return (
       <Box flexDirection="column">
-        <Text bold color="cyan">$ {truncate(lastCommandRun.command, Math.max(10, lineWidth - 4))}</Text>
-        <Text color={lastCommandRun.timedOut || lastCommandRun.exitCode !== 0 ? 'red' : 'green'}>
-          exit={lastCommandRun.exitCode ?? 'null'} duration={lastCommandRun.durationMs}ms{lastCommandRun.timedOut ? ' TIMED OUT' : ''}
+        <Text bold color={theme.heading}>$ {truncate(lastCommandRun.command, Math.max(10, lineWidth - 4))}</Text>
+        <Text color={lastCommandRun.timedOut || lastCommandRun.exitCode !== 0 ? theme.error : theme.status.passed} bold>
+          {lastCommandRun.timedOut || lastCommandRun.exitCode !== 0 ? 'x' : '+'} exit={lastCommandRun.exitCode ?? 'null'} duration={lastCommandRun.durationMs}ms{lastCommandRun.timedOut ? ' TIMED OUT' : ''}
           {lastCommandRun.outputTruncated ? ' (output truncated in stored record)' : ''}
         </Text>
-        {shown.length === 0 ? <Text dimColor>(no output)</Text> : shown.map((line, i) => <Text key={i}>{truncate(line, lineWidth) || ' '}</Text>)}
-        {lines.length > shown.length ? <Text dimColor>... ({lines.length - shown.length} more lines in the stored record)</Text> : null}
-        <Text dimColor>Marking stays manual (p/f/b/s on the detail screen).</Text>
+        {shown.length === 0 ? (
+          <Text color={theme.muted}>(no output)</Text>
+        ) : (
+          shown.map((line, i) => (
+            <Text key={i} color={theme.foreground}>
+              {truncate(line, lineWidth) || ' '}
+            </Text>
+          ))
+        )}
+        {lines.length > shown.length ? <Text color={theme.muted}>... ({lines.length - shown.length} more lines in the stored record)</Text> : null}
+        <Text color={theme.muted}>Marking stays manual (p/f/b/s on the detail screen).</Text>
       </Box>
     );
   }
@@ -817,10 +1010,10 @@ export function App({ manager, initialRunId }: TuiProps) {
   function renderNote() {
     return (
       <Box flexDirection="column">
-        <Text bold color="cyan">
+        <Text bold color={theme.heading}>
           Note for {pendingMark?.status ?? 'result'} on {pendingMark?.scope === 'case' ? 'whole case' : `step ${currentStep?.id ?? ''}`}:
         </Text>
-        <Text>
+        <Text color={theme.foreground}>
           {'> '}
           {noteText}
           _
@@ -852,12 +1045,16 @@ export function App({ manager, initialRunId }: TuiProps) {
   }
 
   return (
-    <Box flexDirection="column" height={termRows} width={termCols}>
+    <Box flexDirection="column" height={termRows} width={termCols} backgroundColor={theme.background}>
       {renderTopBar()}
-      <Box flexDirection="column" flexGrow={1} flexShrink={1} borderStyle="single" borderColor="blue" paddingX={1}>
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} borderStyle="single" borderColor={theme.border} paddingX={padX} backgroundColor={theme.background}>
         {renderBody()}
       </Box>
-      {error ? <Text color="red">Error: {truncate(error, Math.max(12, termCols - 10))}</Text> : null}
+      {error ? (
+        <Text color={theme.error} bold>
+          x Error: {truncate(error, Math.max(12, termCols - 10))}
+        </Text>
+      ) : null}
       {renderFooter()}
     </Box>
   );
@@ -872,7 +1069,10 @@ export async function startTui(manager: CaseManager, opts: { runId?: string } & 
   // OpenCode) and restore the previous screen content on exit.
   out.write('\x1b[?1049h');
   try {
-    const instance = render(<App manager={manager} initialRunId={opts.runId as string | undefined} />, renderOpts as never);
+    const instance = render(
+      <App manager={manager} initialRunId={opts.runId as string | undefined} initialTheme={opts.theme as string | undefined} />,
+      renderOpts as never,
+    );
     await instance.waitUntilExit();
   } finally {
     out.write('\x1b[?1049l');

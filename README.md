@@ -24,7 +24,7 @@ The same core powers three front-ends - a full-screen TUI, a scriptable CLI, and
 
   ```text
   .casemanager/
-    config.json          project settings (command timeout, output cap, confirm-before-run)
+    config.json          project settings (command timeout, output cap, confirm-before-run, optional TUI theme/wrap/compact)
     cases/<case-id>.json one file per test case (suite and tags are fields)
     runs/<run-id>.json   one file per run: snapshots + every execution record
   ```
@@ -38,6 +38,7 @@ The same core powers three front-ends - a full-screen TUI, a scriptable CLI, and
 - **CLI for scripts and CI** - every operation is a command with `--json` output; `execute` exits with code 2 when a step command fails, so pipelines can gate on results without parsing output. `casemanager watch <runId>` blocks until a run completes (however it was marked) and prints its summary - handy for scripts and background agents waiting on a human-driven run.
 - **MCP server for agents** - `casemanager-mcp` exposes the same operations as 13 tools (create cases, create runs, execute confirmed commands, record results, summarize), and sends a `casemanager/run_completed` notification to the connected client when a run finishes. Register it per project and your coding agent can author and execute tests alongside the code it writes.
 - **Update checks** - `casemanager check-update` asks npm whether a newer version exists and prints the install command if so (it never auto-installs). The TUI shows a passive notice in its top bar; checks are cached daily and fail silently offline.
+- **TUI themes and readability** - nine themes (`dark` default, `light`, `high-contrast`, `colourblind-safe`, `solarized-dark`, `solarized-light`, `nord`, `dracula`, `catppuccin`) selected by the `tuiTheme` config key, the `CASEMANAGER_TUI_THEME` env var, or `casemanager tui --theme`, and cycled live in the TUI with `t` (session only). Statuses always carry a shape and a text label (`+ [PASS]`, `x [FAIL]`, `! [BLOCK]`, `. [PEND]`, `- [SKIP]`), never colour alone. Small terminals (under 100x28) get a compact layout automatically - tighter padding, no redundant project lines, the footer hints keep the whole bottom row - and `c` overrides it; `w` toggles wrapping of long expected/action text on detail screens.
 - **Multi-project** - install the tool once per machine; each project just gets its own `.casemanager/` folder, discovered automatically from any subdirectory.
 
   ![CaseManager TUI - case detail with steps, expected results and notes](docs/images/tui-detail.png)

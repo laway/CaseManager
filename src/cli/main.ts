@@ -412,12 +412,22 @@ program
   .command('tui')
   .description('Open the terminal UI: browse runs/cases, run step commands, mark results')
   .option('--run <runId>', 'open this run directly')
-  .action(async (opts: { run?: string }) => {
+  .option('--theme <name>', 'TUI theme: dark (default), light, high-contrast, colourblind-safe, solarized-dark, solarized-light, nord, dracula or catppuccin (overrides CASEMANAGER_TUI_THEME and config tuiTheme; t cycles themes in the TUI)')
+  .action(async (opts: { run?: string; theme?: string }) => {
+    const { parseThemeName } = await import('../tui/theme.js');
+    for (const [source, value] of [
+      ['--theme', opts.theme],
+      ['CASEMANAGER_TUI_THEME', process.env.CASEMANAGER_TUI_THEME],
+    ] as const) {
+      if (value !== undefined && !parseThemeName(value)) {
+        throw new Error(`Invalid ${source} value "${value}": use dark, light, high-contrast, colourblind-safe, solarized-dark, solarized-light, nord, dracula or catppuccin`);
+      }
+    }
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       throw new Error('The TUI needs a real terminal (stdin/stdout is not a TTY). Use the CLI commands instead: casemanager case list, casemanager run show <runId>, casemanager mark ..., casemanager execute ...');
     }
     const { startTui } = await import('../tui/app.js');
-    await startTui(getManager(), { runId: opts.run });
+    await startTui(getManager(), { runId: opts.run, theme: opts.theme });
   });
 
 program

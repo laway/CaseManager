@@ -63,6 +63,8 @@ Open `.casemanager\config.json` and change only if needed - defaults are fine:
 
 `confirmCommands: false` stops the CLI/TUI asking before each command (MCP still requires explicit confirmation).
 
+Optional TUI display keys (absent = defaults): `"tuiTheme": "dark"` (also `light`, `high-contrast`, `colourblind-safe`, `solarized-dark`, `solarized-light`, `nord`, `dracula`, `catppuccin`; the `CASEMANAGER_TUI_THEME` env var and `casemanager tui --theme <name>` override it, and `t` cycles themes live in the TUI), `"tuiWrap": false` (start detail screens with long expected/action text wrapped instead of truncated; `w` toggles), `"tuiCompact": true/false` (force compact layout on/off; absent = auto by terminal size, `c` cycles in the TUI).
+
 ### Step 5. Verify the setup
 
 ```powershell
@@ -205,6 +207,8 @@ casemanager tui
 ```
 
 The TUI is a full-screen app: a top menu switches between **Test Runs** and **Test Cases** (press Tab on a list screen), and the bottom bar always shows the keys for the screen you are on. In Test Cases, Enter views a case definition read-only, `/` filters, and Tab takes you back to Test Runs. In Test Runs: Enter on a run -> Enter on a case -> `r` then `y` runs a command step -> Esc back -> `p`/`f`/`b`/`s` marks the selected step (`f`/`b` ask for a note), `P`/`F` marks the whole case. Inside a run's case list, `p`/`f` pass/fail the highlighted case directly without opening it, and `u` resets it back to pending (in case detail, `u` resets the selected step and `U` the whole case). After any pass/fail mark the cursor advances to the next step or case, so you can work straight down the list. `n` starts a new run, `d` on the runs list duplicates the highlighted run, `?` shows help, `q` quits. Every keypress writes straight to the same JSON files, so CLI, TUI and agent always see one dataset. The TUI also watches those files: changes made by an agent, another CLI, or an editor while it is open are reloaded automatically.
+
+Display keys: `t` cycles the theme (dark, light, high-contrast, colourblind-safe, solarized-dark, solarized-light, nord, dracula, catppuccin; statuses carry a shape plus label - `+ [PASS]`, `x [FAIL]`, `! [BLOCK]`, `. [PEND]`, `- [SKIP]` - so colour is never the only signal), `c` cycles compact layout (auto below 100x28 terminals, forced on, forced off), and `w` toggles wrapping of long expected/action text on detail screens. Theme/wrap/compact changes with these keys apply to the current session only; set `tuiTheme`/`tuiWrap`/`tuiCompact` in config.json (Step 4) or `CASEMANAGER_TUI_THEME` to change the defaults. `?` help shows the current display settings.
 
 ### Step 14. Commit the results
 

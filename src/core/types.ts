@@ -10,11 +10,30 @@ export const TERMINAL_STATUSES: readonly TerminalStatus[] = ['passed', 'failed',
 export const RunStatusSchema = z.enum(['pending', 'in-progress', 'completed']);
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
+export const TuiThemeSchema = z.enum([
+  'dark',
+  'light',
+  'high-contrast',
+  'colourblind-safe',
+  'solarized-dark',
+  'solarized-light',
+  'nord',
+  'dracula',
+  'catppuccin',
+]);
+export type TuiThemeName = z.infer<typeof TuiThemeSchema>;
+
 export const ConfigSchema = z.object({
   schemaVersion: z.literal(SCHEMA_VERSION),
   confirmCommands: z.boolean(),
   commandTimeoutMs: z.number().int().positive(),
   maxOutputChars: z.number().int().positive(),
+  // Optional TUI display settings; absent means: dark theme, truncated detail
+  // text, compact layout decided by terminal size. Older config files without
+  // these keys stay valid.
+  tuiTheme: TuiThemeSchema.optional(),
+  tuiWrap: z.boolean().optional(),
+  tuiCompact: z.boolean().optional(),
 });
 export type ProjectConfig = z.infer<typeof ConfigSchema>;
 

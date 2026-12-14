@@ -132,13 +132,13 @@ test('TUI over fake streams: browse runs/cases, open detail, run a command step,
     stdin.write('p');
     await waitUntil(() => readRun().executions[c.id]?.steps['s1']?.status === 'passed', 'step s1 marked passed');
     // Marking s1 auto-advances the cursor to s2.
-    await waitUntil(() => stripAnsi(captured).includes('> [PEND] s2'), 'cursor auto-advanced to step s2');
+    await waitUntil(() => stripAnsi(captured).includes('> . [PEND] s2'), 'cursor auto-advanced to step s2');
 
     // u on a step resets just that step to pending (no advance); p re-marks and advances again.
-    await sendAndWait('\x1b[A', '> [PASS] s1', 'back to step s1');
+    await sendAndWait('\x1b[A', '> + [PASS] s1', 'back to step s1');
     stdin.write('u');
     await waitUntil(() => readRun().executions[c.id]?.steps['s1'] === undefined, 'step s1 reset to pending');
-    await sendAndWait('p', '> [PEND] s2', 'step s1 re-passed and auto-advanced again');
+    await sendAndWait('p', '> . [PEND] s2', 'step s1 re-passed and auto-advanced again');
     await waitUntil(() => readRun().executions[c.id]?.steps['s1']?.status === 'passed', 'step s1 re-marked passed');
 
     // The command step is already selected: ask to run it, confirm with y, see stored output.
@@ -193,29 +193,43 @@ test('startTui enters and leaves the alternate screen (full-screen app behaviour
   stdin.setEncoding = () => stdin;
 
   const done = startTui(manager, { stdout, stdin } as never);
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline && !stripAnsi(captured).includes('[Test Runs]')) {
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  assert.ok(captured.includes('\x1b[?1049h'), 'startTui must enter the alternate screen before rendering');
-  assert.ok(stripAnsi(captured).includes('Test Cases'), 'top menu must render both tabs');
+  try {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && !stripAnsi(captured).includes('[Test Runs]')) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(captured.includes('\x1b[?1049h'), 'startTui must enter the alternate screen before rendering');
+    assert.ok(stripAnsi(captured).includes('Test Cases'), 'top menu must render both tabs');
 
-  // External change (as an agent/another terminal would make it): the open
-  // TUI must notice via its file watcher and reload the runs list.
-  manager.createRun({ title: 'External reload marker' });
-  const reloadDeadline = Date.now() + 8000;
-  while (Date.now() < reloadDeadline && !stripAnsi(captured).includes('External reload')) {
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  assert.ok(stripAnsi(captured).includes('External reload'), 'TUI must auto-reload when JSON files change externally');
+    // External change (as an agent/another terminal would make it): the open
+    // TUI must notice via its file watcher and reload the runs list. At 100
+    // columns the run title truncates to 'External reloa...', so wait on that.
+    manager.createRun({ title: 'External reload marker' });
+    const reloadDeadline = Date.now() + 8000;
+    while (Date.now() < reloadDeadline && !stripAnsi(captured).includes('External reloa')) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(stripAnsi(captured).includes('External reloa'), 'TUI must auto-reload when JSON files change externally');
 
-  stdin.write('q');
-  await Promise.race([
-    done,
-    new Promise((_resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('startTui did not exit on q')), 8000);
-      timer.unref();
-    }),
-  ]);
-  assert.ok(captured.includes('\x1b[?1049l'), 'startTui must leave the alternate screen on exit');
+    stdin.write('q');
+    await Promise.race([
+      done,
+      new Promise((_resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('startTui did not exit on q')), 8000);
+        timer.unref();
+      }),
+    ]);
+    assert.ok(captured.includes('\x1b[?1049l'), 'startTui must leave the alternate screen on exit');
+  } finally {
+    // Always quit: a failed assert above must not leak the mounted TUI, whose
+    // watchers would keep this test process alive and hang the whole suite.
+    stdin.write('q');
+    await Promise.race([
+      done,
+      new Promise((resolve) => {
+        const timer = setTimeout(resolve, 3000);
+        timer.unref();
+      }),
+    ]).catch(() => undefined);
+  }
 });
