@@ -132,6 +132,17 @@ export function createMcpServer(manager: CaseManager): McpServer {
   );
 
   server.registerTool(
+    'get_run_statistics',
+    {
+      description: `${scope} Return statistics over test runs: run counts by status, case/step totals with terminal pass rates, and per-case tallies (appearances, status counts, last result, flaky flag when both passed and failed were seen). Set sinceCommit to keep only runs whose baseCommit is that commit or a descendant of it in git history; excluded runs are reported by reason.`,
+      inputSchema: z.object({
+        sinceCommit: z.string().min(1).optional(),
+      }),
+    },
+    async ({ sinceCommit }) => textResult(manager.getRunStatistics({ sinceCommit })),
+  );
+
+  server.registerTool(
     'list_cases',
     {
       description: `${scope} List test case definitions, optionally filtered by suite, tag or free-text search.`,

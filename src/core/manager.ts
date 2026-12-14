@@ -17,6 +17,7 @@ import {
   type PreconditionItem,
   type ProjectConfig,
   type RunCaseSnapshot,
+  type RunStatus,
   type Status,
   type TestCase,
   type TestRun,
@@ -121,6 +122,52 @@ export function formatStepProgress(terminalSteps: number, totalSteps: number, ba
   return `${bar} ${fraction}`;
 }
 
+export interface StatusCounts {
+  passed: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  pending: number;
+}
+
+export interface CaseRunStatistics extends StatusCounts {
+  caseId: string;
+  /** Title/suite from the newest in-scope run snapshot containing the case. */
+  title: string;
+  suite: string;
+  /** In-scope runs containing the case. */
+  appearances: number;
+  /** Derived case status in the newest in-scope appearance. */
+  lastStatus: Status;
+  lastRunId: string;
+  /** Both passed and failed observed across in-scope appearances. */
+  flaky: boolean;
+}
+
+export interface RunStatistics {
+  /** The --since commit as passed, or null for all runs. */
+  sinceCommit: string | null;
+  /** Full SHA the since commit resolved to, or null when no filter applies. */
+  resolvedSinceCommit: string | null;
+  /** All runs in the project, before the since filter. */
+  totalRuns: number;
+  runsInScope: number;
+  /** Runs the since filter left out, by reason (all zero without a filter). */
+  excluded: {
+    /** Run has no baseCommit recorded. */
+    noBaseCommit: number;
+    /** Run baseCommit cannot be resolved in this repository. */
+    unresolvableBaseCommit: number;
+    /** Run baseCommit resolves but is not the since commit or its descendant. */
+    notDescendant: number;
+  };
+  runsByStatus: Record<RunStatus, number>;
+  cases: StatusCounts & { total: number; terminal: number; passRate: number | null };
+  steps: StatusCounts & { total: number; terminal: number; passRate: number | null };
+  /** Per-case tallies over in-scope runs, sorted by case id. */
+  perCase: CaseRunStatistics[];
+}
+
 export interface PreconditionBlocker {
   scope: 'run' | 'case';
   caseId?: string;
@@ -171,6 +218,33 @@ function currentGitSha(projectRoot: string): string | null {
     return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: projectRoot, encoding: 'utf8' }).trim() || null;
   } catch {
     return null;
+  }
+}
+
+/** Full SHA for a commit ref/sha prefix in the project repo, or null when git cannot resolve it. */
+function gitResolveCommit(projectRoot: string, ref: string): string | null {
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], {
+      cwd: projectRoot,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'ignore'],
+    }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when `ancestor` is an ancestor of (or equal to) `descendant`; both full SHAs. */
+function gitIsAncestorOrEqual(projectRoot: string, ancestor: string, descendant: string): boolean {
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], {
+      cwd: projectRoot,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -802,6 +876,121 @@ export class CaseManager {
       suites,
       totalRuns: runs.length,
       lastRun: runs.length > 0 ? summarizeRun(runs[0]!) : null,
+    };
+  }
+
+  /**
+   * Statistics over test runs, optionally only those created at or after a
+   * commit ("since" = baseCommit is that commit or a descendant of it in
+   * git history). Pass rates are over terminal (non-pending) cases/steps,
+   * so in-progress runs count without their pending results skewing rates.
+   */
+  getRunStatistics(opts: { sinceCommit?: string } = {}): RunStatistics {
+    const sinceCommit = opts.sinceCommit?.trim() ? opts.sinceCommit.trim() : null;
+    const allRuns = this.store.loadRuns();
+    const excluded = { noBaseCommit: 0, unresolvableBaseCommit: 0, notDescendant: 0 };
+    let resolvedSinceCommit: string | null = null;
+    // baseCommit string -> in scope (true), out (false), unresolvable (null).
+    const scopeByBaseCommit = new Map<string, boolean | null>();
+    let scopedRuns: TestRun[] = allRuns;
+    if (sinceCommit) {
+      resolvedSinceCommit = gitResolveCommit(this.projectRoot, sinceCommit);
+      if (!resolvedSinceCommit) {
+        throw new Error(`Cannot resolve commit "${sinceCommit}" in this project repository`);
+      }
+      const sinceFull = resolvedSinceCommit;
+      const inScope = (baseCommit: string): boolean | null => {
+        const cached = scopeByBaseCommit.get(baseCommit);
+        if (cached !== undefined) return cached;
+        const full = gitResolveCommit(this.projectRoot, baseCommit);
+        const result = full === null ? null : full === sinceFull || gitIsAncestorOrEqual(this.projectRoot, sinceFull, full);
+        scopeByBaseCommit.set(baseCommit, result);
+        return result;
+      };
+      scopedRuns = [];
+      for (const runItem of allRuns) {
+        if (!runItem.baseCommit) {
+          excluded.noBaseCommit += 1;
+          continue;
+        }
+        const scope = inScope(runItem.baseCommit);
+        if (scope === null) excluded.unresolvableBaseCommit += 1;
+        else if (!scope) excluded.notDescendant += 1;
+        else scopedRuns.push(runItem);
+      }
+    }
+    const runs = scopedRuns;
+
+    const runsByStatus: Record<RunStatus, number> = { pending: 0, 'in-progress': 0, completed: 0 };
+    const caseCounts: Record<Status, number> = { pending: 0, passed: 0, failed: 0, blocked: 0, skipped: 0 };
+    const stepCounts: Record<Status, number> = { pending: 0, passed: 0, failed: 0, blocked: 0, skipped: 0 };
+    let caseTotal = 0;
+    let stepTotal = 0;
+    const perCaseMap = new Map<string, CaseRunStatistics>();
+    // Newest-first by createdAt (not run id, whose same-second random suffix
+    // orders arbitrarily), so the first sighting of a case carries its
+    // newest title/suite/last result; later sightings only add counts.
+    const orderedRuns = [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+    for (const runItem of orderedRuns) {
+      runsByStatus[runItem.status] += 1;
+      for (const snap of runItem.cases) {
+        const execution = runItem.executions[snap.caseId];
+        const derived = deriveCaseStatus(snap.steps, execution);
+        caseTotal += 1;
+        caseCounts[derived] += 1;
+        for (const step of snap.steps) {
+          const stepStatus = execution?.steps[step.id]?.status ?? 'pending';
+          stepTotal += 1;
+          stepCounts[stepStatus] += 1;
+        }
+        let entry = perCaseMap.get(snap.caseId);
+        if (!entry) {
+          entry = {
+            caseId: snap.caseId,
+            title: snap.titleSnapshot,
+            suite: snap.suite,
+            appearances: 0,
+            passed: 0,
+            failed: 0,
+            blocked: 0,
+            skipped: 0,
+            pending: 0,
+            lastStatus: derived,
+            lastRunId: runItem.id,
+            flaky: false,
+          };
+          perCaseMap.set(snap.caseId, entry);
+        }
+        entry.appearances += 1;
+        entry[derived] += 1;
+      }
+    }
+    const perCase = [...perCaseMap.values()];
+    for (const entry of perCase) {
+      entry.flaky = entry.passed > 0 && entry.failed > 0;
+    }
+    perCase.sort((a, b) => a.caseId.localeCompare(b.caseId));
+
+    const totals = (total: number, counts: Record<Status, number>) => {
+      const terminal = total - counts.pending;
+      return {
+        ...counts,
+        total,
+        terminal,
+        passRate: terminal > 0 ? Math.round((counts.passed / terminal) * 10000) / 10000 : null,
+      };
+    };
+
+    return {
+      sinceCommit,
+      resolvedSinceCommit,
+      totalRuns: allRuns.length,
+      runsInScope: runs.length,
+      excluded,
+      runsByStatus,
+      cases: totals(caseTotal, caseCounts),
+      steps: totals(stepTotal, stepCounts),
+      perCase,
     };
   }
 

@@ -119,7 +119,7 @@ OpenCode (`opencode.json` in the project root, current `mcp.servers` format):
 
 The `cmd /c` wrapper is needed on Windows because the globally installed `casemanager-mcp` is a `.cmd` shim; on macOS/Linux use `["casemanager-mcp", "--project", "..."]` directly. (The older flat `"mcp": { "casemanager": ... }` form is deprecated in OpenCode v2 - use the nested `servers` form above.)
 
-Verify in your MCP client: the `casemanager` server connects and lists 14 tools (`list_cases`, `create_run`, `run_step_command`, `set_precondition_checked`, ...). From a terminal, `opencode mcp list` should show `casemanager connected`. If the agent reports an empty project, its `--project` path is wrong. While connected, the server also sends a `casemanager/run_completed` notification when a run completes by any route (its own tools, the CLI, or the TUI) - whether your client surfaces that to the model automatically depends on the client.
+Verify in your MCP client: the `casemanager` server connects and lists 15 tools (`list_cases`, `create_run`, `run_step_command`, `set_precondition_checked`, ...). From a terminal, `opencode mcp list` should show `casemanager connected`. If the agent reports an empty project, its `--project` path is wrong. While connected, the server also sends a `casemanager/run_completed` notification when a run completes by any route (its own tools, the CLI, or the TUI) - whether your client surfaces that to the model automatically depends on the client.
 
 **Setup is done.** The rest is the everyday loop.
 
@@ -202,7 +202,7 @@ casemanager run show <runId>
 casemanager summary
 ```
 
-Expected: `[PASS]` tags per case and `Status: completed` with matching counts. Add `--json` to either command when a script or agent needs the data. To wait for a run being completed elsewhere (another terminal, the TUI, an agent), use `casemanager watch <runId>` - it blocks until the run completes, prints the summary as JSON, and exits 0 (`--timeout <seconds>` gives up with exit code 2).
+Expected: `[PASS]` tags per case and `Status: completed` with matching counts. Add `--json` to either command when a script or agent needs the data. To wait for a run being completed elsewhere (another terminal, the TUI, an agent), use `casemanager watch <runId>` - it blocks until the run completes, prints the summary as JSON, and exits 0 (`--timeout <seconds>` gives up with exit code 2). For statistics across runs - totals by status, case/step counts with pass rates over terminal results, and per-case tallies with a flaky flag when a case both passed and failed - use `casemanager run stats`. `--since <sha>` limits it to runs created at/after that commit (the run's recorded base commit is that commit or a descendant of it in git history; excluded runs are counted by reason), and `--json` gives the same data to scripts and agents (MCP tool `get_run_statistics`).
 
 ### Step 13. (Alternative) Drive the same loop in the TUI
 

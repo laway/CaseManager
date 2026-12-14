@@ -302,6 +302,46 @@ runCmd
   });
 
 runCmd
+  .command('stats')
+  .description('Statistics over runs (totals, terminal pass rates, per-case tallies with flaky flags); --since keeps only runs created at or after a commit')
+  .option('--since <sha>', 'only runs whose baseCommit is this commit or a descendant of it in git history')
+  .option('--json', 'machine-readable output')
+  .action((opts: { since?: string; json?: boolean }) => {
+    const stats = getManager().getRunStatistics({ sinceCommit: opts.since });
+    if (opts.json) {
+      console.log(JSON.stringify(stats, null, 2));
+      return;
+    }
+    const fmtRate = (rate: number | null, terminal: number): string =>
+      rate === null ? 'n/a (no terminal results)' : `${Math.round(rate * 1000) / 10}% of ${terminal} terminal`;
+    const fmtCounts = (label: string, c: typeof stats.cases): string =>
+      `${label}: ${c.total} total - ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending (pass rate ${fmtRate(c.passRate, c.terminal)})`;
+    console.log(`Run statistics (${stats.sinceCommit ? `since ${stats.sinceCommit}` : 'all runs'})`);
+    const e = stats.excluded;
+    console.log(
+      `Runs: ${stats.runsInScope} in scope of ${stats.totalRuns} total` +
+        (stats.sinceCommit
+          ? ` (excluded: ${e.noBaseCommit} no base commit, ${e.unresolvableBaseCommit} unresolvable base commit, ${e.notDescendant} before commit)`
+          : ''),
+    );
+    console.log(
+      `Runs by status: ${stats.runsByStatus.completed} completed, ${stats.runsByStatus['in-progress']} in-progress, ${stats.runsByStatus.pending} pending`,
+    );
+    console.log(fmtCounts('Cases', stats.cases));
+    console.log(fmtCounts('Steps', stats.steps));
+    if (stats.perCase.length === 0) {
+      console.log('Per case: none');
+      return;
+    }
+    console.log('Per case:');
+    for (const c of stats.perCase) {
+      console.log(
+        `  ${c.caseId} - ${c.title} [${c.suite}] - ${c.appearances} run(s): ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending - last ${c.lastStatus} in ${c.lastRunId}${c.flaky ? ' - FLAKY' : ''}`,
+      );
+    }
+  });
+
+runCmd
   .command('finish')
   .argument('<runId>', 'run id')
   .description('Mark a run completed (recording a result afterwards reopens it)')

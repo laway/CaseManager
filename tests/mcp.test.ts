@@ -110,6 +110,7 @@ test('MCP server over stdio: initialize, tools/list, and a full case-run-mark lo
     const tools = (listRes.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
     for (const expected of [
       'get_project_summary',
+      'get_run_statistics',
       'list_cases',
       'get_case',
       'create_case',
@@ -304,6 +305,57 @@ test('MCP precondition checklists: create with items, command gated until set_pr
       commandRun: { output: string };
     };
     assert.match(ran.commandRun.output, /mcp-guarded-ran/);
+  } finally {
+    client.close();
+  }
+});
+
+test('MCP get_run_statistics: totals + per-case over seeded runs; bogus sinceCommit errors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-mcp-stats-'));
+  const { manager } = CaseManager.initProject(dir);
+  const c = manager.createCase({
+    title: 'Stats MCP case',
+    suite: 'mcp-stats',
+    steps: [{ action: 'one' }, { action: 'two' }],
+  });
+  const run1 = manager.createRun({ caseIds: [c.id] });
+  manager.recordCaseResult(run1.id, c.id, 'passed');
+  const run2 = manager.createRun({ caseIds: [c.id] });
+  manager.recordCaseResult(run2.id, c.id, 'failed');
+
+  const client = new McpClient(dir);
+  try {
+    const initRes = await client.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'casemanager-test', version: '0' },
+    });
+    assert.ok(initRes.result, 'initialize must return a result');
+    client.notify('notifications/initialized');
+
+    const stats = (await client.callTool('get_run_statistics', {})) as {
+      sinceCommit: string | null;
+      totalRuns: number;
+      runsInScope: number;
+      cases: { passed: number; failed: number; passRate: number | null };
+      perCase: Array<{ caseId: string; passed: number; failed: number; flaky: boolean }>;
+    };
+    assert.equal(stats.sinceCommit, null);
+    assert.equal(stats.totalRuns, 2);
+    assert.equal(stats.runsInScope, 2);
+    assert.equal(stats.cases.passed, 1);
+    assert.equal(stats.cases.failed, 1);
+    assert.equal(stats.cases.passRate, 0.5);
+    const entry = stats.perCase.find((e) => e.caseId === c.id);
+    assert.ok(entry, 'per-case entry for the seeded case');
+    assert.equal(entry.passed, 1);
+    assert.equal(entry.failed, 1);
+    assert.equal(entry.flaky, true);
+
+    await assert.rejects(
+      () => client.callTool('get_run_statistics', { sinceCommit: 'no-such-commit-xyz' }),
+      /Cannot resolve commit "no-such-commit-xyz"/,
+    );
   } finally {
     client.close();
   }

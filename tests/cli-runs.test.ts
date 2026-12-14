@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -371,4 +371,64 @@ test('CLI: watch --timeout exits 2 without completing', async () => {
   const res = runCli(['--project', dir, 'watch', runId, '--timeout', '1'], dir);
   assert.equal(res.status, 2);
   assert.match(res.stderr, /Timed out waiting/);
+});
+
+test('CLI: run stats with --since <sha> in human and JSON form; bogus sha fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-cli-stats-'));
+  const gitOut = (...args: string[]): string => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  const commit = (message: string): string => {
+    writeFileSync(join(dir, 'a.txt'), message, 'utf8');
+    gitOut('add', '-A');
+    gitOut('-c', 'user.name=Stats Test', '-c', 'user.email=stats@test.invalid', 'commit', '-q', '-m', message);
+    return gitOut('rev-parse', 'HEAD');
+  };
+  gitOut('init', '-q');
+  commit('commit a');
+  assert.equal(runCli(['--project', dir, 'init'], dir).status, 0);
+  const caseFile = join(dir, 'stats-case.json');
+  writeFileSync(
+    caseFile,
+    JSON.stringify({ title: 'Stats case', suite: 'stats', steps: [{ action: 'one' }, { action: 'two' }] }),
+    'utf8',
+  );
+  assert.equal(runCli(['--project', dir, 'case', 'create', '--file', caseFile], dir).status, 0);
+
+  const first = runCli(['--project', dir, 'run', 'create', '--json'], dir);
+  assert.equal(first.status, 0, first.stderr);
+  const firstRunId = (JSON.parse(first.stdout) as { id: string }).id;
+  assert.equal(runCli(['--project', dir, 'mark', firstRunId, 'stats-case', '--status', 'passed'], dir).status, 0);
+
+  const shaB = commit('commit b');
+  const second = runCli(['--project', dir, 'run', 'create', '--json'], dir);
+  assert.equal(second.status, 0, second.stderr);
+  const secondRunId = (JSON.parse(second.stdout) as { id: string }).id;
+  assert.equal(runCli(['--project', dir, 'mark', secondRunId, 'stats-case', '--status', 'failed'], dir).status, 0);
+
+  let res = runCli(['--project', dir, 'run', 'stats'], dir);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /Run statistics \(all runs\)/);
+  assert.match(res.stdout, /Runs: 2 in scope of 2 total/);
+  assert.match(res.stdout, /stats-case - Stats case \[stats\] - 2 run\(s\)/);
+  assert.match(res.stdout, /FLAKY/);
+
+  res = runCli(['--project', dir, 'run', 'stats', '--since', shaB.slice(0, 7)], dir);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, new RegExp(`Run statistics \\(since ${shaB.slice(0, 7)}\\)`));
+  assert.match(res.stdout, /Runs: 1 in scope of 2 total \(excluded: 0 no base commit, 0 unresolvable base commit, 1 before commit\)/);
+
+  res = runCli(['--project', dir, 'run', 'stats', '--since', shaB, '--json'], dir);
+  assert.equal(res.status, 0, res.stderr);
+  const stats = JSON.parse(res.stdout) as {
+    runsInScope: number;
+    perCase: Array<{ caseId: string; failed: number; flaky: boolean }>;
+  };
+  assert.equal(stats.runsInScope, 1);
+  const entry = stats.perCase.find((c) => c.caseId === 'stats-case');
+  assert.ok(entry, 'per-case entry for stats-case');
+  assert.equal(entry.failed, 1);
+  assert.equal(entry.flaky, false);
+
+  res = runCli(['--project', dir, 'run', 'stats', '--since', 'no-such-commit-xyz'], dir);
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stderr}${res.stdout}`, /Cannot resolve commit "no-such-commit-xyz"/);
 });
