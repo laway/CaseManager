@@ -9,6 +9,9 @@ import { render } from 'ink';
 import { App, startTui } from '../src/tui/app.tsx';
 import { CaseManager } from '../src/core/manager.ts';
 
+// The TUI's passive update check must not reach the network during tests.
+process.env.CASEMANAGER_NO_UPDATE_CHECK = '1';
+
 function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b\][^\x07]*\x07/g, '');
 }

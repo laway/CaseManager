@@ -13,7 +13,7 @@ npm install -g @alexlaway/casemanager
 casemanager --version
 ```
 
-Expected: prints `0.1.0`. Requires Node >= 22 (`node --version` to check). No-install alternative: run commands on demand with `npx @alexlaway/casemanager <command>` instead of `casemanager` below - but prefer the global install if an agent will use the MCP server (Step 7).
+Expected: prints `0.1.0`. Requires Node >= 22 (`node --version` to check). No-install alternative: run commands on demand with `npx @alexlaway/casemanager <command>` instead of `casemanager` below - but prefer the global install if an agent will use the MCP server (Step 7). Later, `casemanager check-update` tells you whether a newer version is on npm and prints the upgrade command (the TUI also shows a passive notice in its top bar; checks are cached daily and never install anything automatically).
 
 Developing the tool itself instead? Clone the repo and use `npm install && npm run build && npm link` - same commands afterwards.
 

@@ -37,6 +37,7 @@ The same core powers three front-ends - a full-screen TUI, a scriptable CLI, and
 
 - **CLI for scripts and CI** - every operation is a command with `--json` output; `execute` exits with code 2 when a step command fails, so pipelines can gate on results without parsing output. `casemanager watch <runId>` blocks until a run completes (however it was marked) and prints its summary - handy for scripts and background agents waiting on a human-driven run.
 - **MCP server for agents** - `casemanager-mcp` exposes the same operations as 13 tools (create cases, create runs, execute confirmed commands, record results, summarize), and sends a `casemanager/run_completed` notification to the connected client when a run finishes. Register it per project and your coding agent can author and execute tests alongside the code it writes.
+- **Update checks** - `casemanager check-update` asks npm whether a newer version exists and prints the install command if so (it never auto-installs). The TUI shows a passive notice in its top bar; checks are cached daily and fail silently offline.
 - **Multi-project** - install the tool once per machine; each project just gets its own `.casemanager/` folder, discovered automatically from any subdirectory.
 
   ![CaseManager TUI - case detail with steps, expected results and notes](docs/images/tui-detail.png)

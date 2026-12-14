@@ -3,6 +3,7 @@ import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
 import { CaseManager, deriveCaseStatus, summarizeRun, type RunSummary } from '../core/manager.js';
+import { checkForUpdate } from '../core/update.js';
 import type { CommandRun, Status, TerminalStatus, TestCase, TestRun } from '../core/types.js';
 
 type Screen = 'runs' | 'cases' | 'runCases' | 'caseView' | 'detail' | 'confirm' | 'output' | 'note';
@@ -112,6 +113,25 @@ export function App({ manager, initialRunId }: TuiProps) {
   const [noteText, setNoteText] = useState('');
   const [running, setRunning] = useState(false);
   const [lastCommandRun, setLastCommandRun] = useState<CommandRun | null>(null);
+
+  const [updateNoticeVersion, setUpdateNoticeVersion] = useState<string | null>(null);
+
+  // Passive update check: uses the daily cache, fetches only when stale, and
+  // never blocks or breaks the UI if the registry is unreachable.
+  useEffect(() => {
+    if (process.env.CASEMANAGER_NO_UPDATE_CHECK) return;
+    let cancelled = false;
+    void checkForUpdate()
+      .then((r) => {
+        if (!cancelled && r.updateAvailable && r.latestVersion) setUpdateNoticeVersion(r.latestVersion);
+      })
+      .catch(() => {
+        // checkForUpdate already swallows network errors; stay silent here.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const currentRunIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -531,6 +551,7 @@ export function App({ manager, initialRunId }: TuiProps) {
         <Box flexDirection="row">
           <Text bold color="cyan">CaseManager</Text>
           <Text dimColor> - {projectName}</Text>
+          {updateNoticeVersion ? <Text color="yellow"> - update v{updateNoticeVersion} available</Text> : null}
         </Box>
         <Box flexDirection="row">
           {onCasesTab ? <Text dimColor>Test Runs</Text> : <Text bold inverse color="cyan">[Test Runs]</Text>}

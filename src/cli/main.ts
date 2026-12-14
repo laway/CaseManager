@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { CaseManager, deriveCaseStatus, summarizeRun } from '../core/manager.js';
+import { INSTALL_COMMAND, checkForUpdate } from '../core/update.js';
 import type { Status, TestRun } from '../core/types.js';
 
 const TERMINAL_CHOICES = ['passed', 'failed', 'blocked', 'skipped'] as const;
@@ -365,6 +366,30 @@ program
   });
 
 program
+  .command('check-update')
+  .description('Check npm for a newer version and print the install command if one is available (never auto-installs)')
+  .option('--json', 'machine-readable output')
+  .action(async (opts: { json?: boolean }) => {
+    const result = await checkForUpdate({ force: true });
+    if (result.error && result.latestVersion === null) {
+      throw new Error(`Could not check for updates: ${result.error}`);
+    }
+    if (result.error) {
+      console.error(`Warning: ${result.error} - showing the last cached check result.`);
+    }
+    if (opts.json) {
+      console.log(JSON.stringify({ ...result, installCommand: INSTALL_COMMAND }, null, 2));
+      return;
+    }
+    if (result.updateAvailable && result.latestVersion) {
+      console.log(`Update available: ${result.latestVersion} (current ${result.currentVersion})`);
+      console.log(`Install: ${INSTALL_COMMAND}`);
+    } else {
+      console.log(`You're up to date (${result.currentVersion}).`);
+    }
+  });
+
+program
   .command('summary')
   .description('Project totals: cases by suite, runs, last run result')
   .option('--json', 'machine-readable output')
@@ -405,5 +430,7 @@ program
 
 program.parseAsync().catch((err: unknown) => {
   console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
+  // Not process.exit(): abrupt exit can crash on handles (e.g. an in-flight
+  // fetch) that are still closing on Windows. Let the loop drain instead.
+  process.exitCode = 1;
 });

@@ -4,6 +4,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
 const repoRoot = join(import.meta.dirname, '..');
 const cli = join(repoRoot, 'dist', 'cli', 'main.js');
@@ -190,6 +192,57 @@ test('CLI: watch blocks until the run completes, then prints its summary and exi
   assert.equal(summary.runId, runId);
   assert.equal(summary.status, 'completed');
   assert.equal(summary.counts.passed, 1);
+});
+
+test('CLI: check-update against a stub registry proposes the install command', async () => {
+  const dir = setupProject();
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ version: '99.0.0' }));
+  });
+  await new Promise<void>((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const env = {
+      ...process.env,
+      CASEMANAGER_UPDATE_REGISTRY_URL: `http://127.0.0.1:${port}/pkg`,
+      CASEMANAGER_UPDATE_CACHE: join(dir, 'update-cache.json'),
+    };
+    // Async spawn, not spawnSync: the stub registry lives in this process, so
+    // a synchronous spawn would block its event loop and deadlock the fetch.
+    const runCheckUpdate = (args: string[]) =>
+      new Promise<{ status: number | null; stdout: string; stderr: string }>((resolvePromise, reject) => {
+        const child = spawn(process.execPath, [cli, '--project', dir, 'check-update', ...args], { cwd: dir, env });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString();
+        });
+        child.stderr.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString();
+        });
+        child.on('error', reject);
+        child.on('exit', (code) => resolvePromise({ status: code, stdout, stderr }));
+      });
+    const asJson = await runCheckUpdate(['--json']);
+    assert.equal(asJson.status, 0, asJson.stderr);
+    const parsed = JSON.parse(asJson.stdout) as {
+      currentVersion: string;
+      latestVersion: string;
+      updateAvailable: boolean;
+      installCommand: string;
+    };
+    assert.equal(parsed.latestVersion, '99.0.0');
+    assert.equal(parsed.updateAvailable, true);
+    assert.equal(parsed.installCommand, 'npm install -g @alexlaway/casemanager');
+
+    const human = await runCheckUpdate([]);
+    assert.equal(human.status, 0, human.stderr);
+    assert.match(human.stdout, /Update available: 99\.0\.0/);
+    assert.match(human.stdout, /Install: npm install -g @alexlaway\/casemanager/);
+  } finally {
+    server.close();
+  }
 });
 
 test('CLI: watch --timeout exits 2 without completing', async () => {
