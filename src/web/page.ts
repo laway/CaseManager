@@ -84,7 +84,7 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
   <h2>Help</h2>
   <p>Test Runs: open a run, duplicate it, or start a new run from all cases (optional title and run-level setup items, one per line). Inside a run: tick run setup items, filter cases, open a case.</p>
   <p>Case detail: tick case preconditions, mark steps (pass/fail/block/skip/reset - fail and block store the note you typed), pass/fail/reset the whole case, and run command steps. Commands ask for confirmation first and never auto-mark a step; they refuse while preconditions are unchecked. Manual marks are not gated.</p>
-  <p>Test Cases: filter cases and view a definition read-only. Display: theme picker, compact and wrap are session-only here, like the TUI keys t/c/w. Everything writes to the same .casemanager JSON files; this page reloads live when they change elsewhere.</p>
+  <p>Test Cases: filter cases and view a definition read-only. Display: the theme picker saves your pick to config.json, compact and wrap are session-only here, like the TUI keys c/w. Everything writes to the same .casemanager JSON files; this page reloads live when they change elsewhere.</p>
 </div>
 <main id="view" aria-live="polite"></main>
 <div id="modalOverlay" hidden>
@@ -233,7 +233,10 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
     document.body.classList.toggle('wrap', on);
     $('wrapChk').checked = on;
   }
-  $('themeSel').addEventListener('change', function () { applyTheme(this.value); });
+  $('themeSel').addEventListener('change', function () {
+    applyTheme(this.value);
+    post('/api/theme', { theme: this.value }).catch(function (err) { showError(err.message); });
+  });
   $('compactChk').addEventListener('change', function () { compactMode = this.checked; applyCompact(); });
   $('wrapChk').addEventListener('change', function () { applyWrap(this.checked); });
   window.addEventListener('resize', function () { if (compactMode === 'auto') applyCompact(); });

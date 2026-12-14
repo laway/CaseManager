@@ -79,6 +79,30 @@ test('web server: serves the page and meta (executor, 9 themes, display defaults
   }
 });
 
+test('web API: picking a theme persists it to config and it becomes the next initial theme', async () => {
+  const { web, manager } = await setup();
+  try {
+    const picked = await api(web.url, '/api/theme', postJson({ theme: 'nord' }));
+    assert.equal(picked.status, 200, picked.text);
+    assert.equal((picked.body as { theme: string }).theme, 'nord');
+    assert.equal(manager.loadConfig().tuiTheme, 'nord', 'picked theme written to config.json');
+    assert.equal(manager.loadConfig().commandTimeoutMs, 120000, 'other config keys untouched');
+
+    const meta = (await api(web.url, '/api/meta')).body as { initialTheme: string };
+    assert.equal(meta.initialTheme, 'nord');
+
+    const bogus = await api(web.url, '/api/theme', postJson({ theme: 'bogus-theme' }));
+    assert.equal(bogus.status, 400);
+    assert.match((bogus.body as { error: string }).error, /Invalid theme/);
+    assert.equal(manager.loadConfig().tuiTheme, 'nord', 'invalid pick leaves the saved theme alone');
+
+    const wrongMethod = await api(web.url, '/api/theme');
+    assert.equal(wrongMethod.status, 405);
+  } finally {
+    await web.close();
+  }
+});
+
 test('web API: runs, precondition gate, marking, commands, duplicate - same core persistence as TUI', async () => {
   const { web, manager, c } = await setup();
   try {

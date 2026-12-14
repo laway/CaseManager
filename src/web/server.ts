@@ -4,7 +4,7 @@ import { userInfo } from 'node:os';
 import { CaseManager, deriveCaseStatus, summarizeRun } from '../core/manager.js';
 import { checkForUpdate } from '../core/update.js';
 import type { Status, TestRun } from '../core/types.js';
-import { THEMES, TUI_THEME_ENV, TUI_THEME_NAMES, resolveThemeName } from '../tui/theme.js';
+import { THEMES, TUI_THEME_ENV, TUI_THEME_NAMES, parseThemeName, resolveThemeName } from '../tui/theme.js';
 import { WEB_PAGE } from './page.js';
 
 function detailedRun(run: TestRun) {
@@ -166,6 +166,15 @@ export function createWebServer(manager: CaseManager): Server {
         initialCompact,
         update,
       });
+    }
+
+    if (path === '/api/theme') {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+      const body = await readJsonBody(req);
+      const theme = parseThemeName(body.theme);
+      if (!theme) throw new Error(`Invalid theme ${JSON.stringify(body.theme)}: expected one of ${TUI_THEME_NAMES.join(', ')}`);
+      manager.setTuiTheme(theme);
+      return sendJson(res, 200, { theme });
     }
 
     if (path === '/api/events') {

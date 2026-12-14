@@ -20,6 +20,7 @@ import {
   type Status,
   type TestCase,
   type TestRun,
+  type TuiThemeName,
 } from './types.js';
 import { runCommand } from './exec.js';
 import { JsonStore, assertValidId, findProjectRoot, isInitialized } from './store.js';
@@ -290,6 +291,13 @@ export class CaseManager {
 
   loadConfig(): ProjectConfig {
     return this.store.loadConfig();
+  }
+
+  /** Persist a theme pick (TUI `t` key / web picker) so the next run starts in it; other config keys are kept. */
+  setTuiTheme(theme: TuiThemeName): ProjectConfig {
+    const next = { ...this.store.loadConfig(), tuiTheme: theme };
+    this.store.saveConfig(next);
+    return next;
   }
 
   createCase(input: unknown): TestCase {

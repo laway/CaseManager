@@ -212,6 +212,29 @@ test('TUI themes: t cycles themes live and the top bar/help name the active them
   }
 });
 
+test('TUI themes: t persists the picked theme to config so the next run starts in it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-theme-persist-'));
+  const { manager } = CaseManager.initProject(dir);
+  manager.createRun({ title: 'Persist theme run' });
+
+  const driven = startDrivenApp(React.createElement(App, { manager }), 110, 35);
+  try {
+    await driven.waitUntil(() => stripAnsi(driven.captured()).includes('· dark'), 'dark theme named in top bar');
+    await driven.sendAndWait('t', '· light', 'theme cycled to light without restart');
+  } finally {
+    await driven.quit();
+  }
+
+  assert.equal(manager.loadConfig().tuiTheme, 'light', 'picked theme written to config.json');
+
+  const restarted = startDrivenApp(React.createElement(App, { manager }), 110, 35);
+  try {
+    await restarted.waitUntil(() => stripAnsi(restarted.captured()).includes('· light'), 'restarted TUI starts in the saved light theme');
+  } finally {
+    await restarted.quit();
+  }
+});
+
 test('TUI themes: config tuiTheme selects the initial theme and the env var overrides it', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'casemanager-theme-cfg-'));
   const { manager } = CaseManager.initProject(dir);

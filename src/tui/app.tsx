@@ -150,7 +150,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
 
   // Display settings (AL-19): theme/wrap/compact start from the App prop,
   // CASEMANAGER_TUI_THEME, then .casemanager/config.json, then defaults.
-  // The t/c/w keys override them for this session only (nothing is written).
+  // The t key also saves the picked theme to config.json; c/w stay session-only.
   const [themeName, setThemeName] = useState<TuiThemeName>(() => {
     let configTheme: string | undefined;
     try {
@@ -478,12 +478,19 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       return;
     }
 
-    // Display settings, session-only: t cycles the theme (the whole TUI
-    // re-renders in the new colours), c cycles compact auto/forced on/forced
-    // off, w toggles text wrapping on detail/case screens. Note and search
-    // input never reach here, so typing these letters still works there.
+    // Display settings: t cycles the theme (the whole TUI re-renders in the
+    // new colours) and saves the pick to config.json, c cycles compact
+    // auto/forced on/forced off and w toggles text wrapping on detail/case
+    // screens, both session-only. Note and search input never reach here, so
+    // typing these letters still works there.
     if (input === 't') {
-      setThemeName((v) => nextTheme(v));
+      const next = nextTheme(themeName);
+      setThemeName(next);
+      try {
+        manager.setTuiTheme(next);
+      } catch {
+        // The session theme still applies; the next run falls back to config/env.
+      }
       return;
     }
     if (input === 'c') {
@@ -805,8 +812,8 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         <Text color={theme.foreground}>Preconditions: run setup + case items sit above the lists - up/down crosses to them, Space checks/unchecks the item under the cursor (who/when recorded). Step commands (r) refuse until all are checked; manual marks do not</Text>
         <Text color={theme.foreground}>Test Cases: / filter cases, enter views a case definition (read-only)</Text>
         <Text color={theme.foreground}>Case detail: p/f/b/s mark step (advances) - u reset step - P/F whole case - U reset case - r run command</Text>
-        <Text color={theme.foreground}>Display: t cycles 9 themes (dark, light, high-contrast, colourblind-safe, solarized-dark, solarized-light, nord, dracula, catppuccin) - c compact - w wrap</Text>
-        <Text color={theme.muted}>{truncate(`Now: theme=${themeName} · compact=${compactLabel} · wrap=${wrapOn ? 'on' : 'off'} (session only; defaults: config tuiTheme/tuiCompact/tuiWrap, env ${TUI_THEME_ENV})`, lineWidth)}</Text>
+        <Text color={theme.foreground}>Display: t cycles 9 themes (dark, light, high-contrast, colourblind-safe, solarized-dark, solarized-light, nord, dracula, catppuccin) and saves the pick - c compact - w wrap (session only)</Text>
+        <Text color={theme.muted}>{truncate(`Now: theme=${themeName} (saved to config) · compact=${compactLabel} · wrap=${wrapOn ? 'on' : 'off'} (c/w session only; defaults: config tuiTheme/tuiCompact/tuiWrap, env ${TUI_THEME_ENV})`, lineWidth)}</Text>
         <Text color={theme.foreground}>All changes are written immediately to .casemanager JSON files.</Text>
       </Box>
     );
