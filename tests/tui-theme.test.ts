@@ -272,3 +272,58 @@ test('TUI at 80x20: detail stays usable, long expected text truncates until w wr
     await driven.quit();
   }
 });
+
+test('AL-24 step progress: wide terminal shows the bar, compact keeps only the fraction', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-progress-tui-'));
+  const { manager } = CaseManager.initProject(dir);
+  const c = manager.createCase({
+    title: 'Progress case',
+    steps: [{ action: 'First' }, { action: 'Second' }],
+  });
+  const run = manager.createRun({ caseIds: [c.id] });
+  // One of two steps done: the case derives pending, the fraction moves.
+  manager.recordStepResult(run.id, c.id, 's1', 'passed');
+
+  // Runs list first: the same fraction/bar rides on the run's line.
+  const list = startDrivenApp(React.createElement(App, { manager }), 110, 35);
+  try {
+    await list.waitUntil(() => stripAnsi(list.captured()).includes('50% - 1/2 steps'), 'runs list carries the step fraction');
+    assert.ok(stripAnsi(list.captured()).includes('█'), 'runs list carries the progress bar');
+  } finally {
+    await list.quit();
+  }
+
+  const wide = startDrivenApp(React.createElement(App, { manager, initialRunId: run.id }), 110, 35);
+  try {
+    await wide.waitUntil(() => stripAnsi(wide.captured()).includes('Steps:'), 'run header carries the Steps line at 110 cols');
+    const frame = stripAnsi(wide.captured());
+    assert.ok(frame.includes('50% - 1/2 steps'), 'terminal-step fraction shown at 110 cols');
+    assert.ok(frame.includes('█'), 'progress bar shown at 110 cols');
+    assert.ok(maxLineLength(wide.captured()) <= 110, 'no line wider than the terminal');
+  } finally {
+    await wide.quit();
+  }
+
+  const compactTui = startDrivenApp(React.createElement(App, { manager, initialRunId: run.id }), 80, 20);
+  try {
+    await compactTui.waitUntil(() => stripAnsi(compactTui.captured()).includes('50% - 1/2 steps'), 'fraction survives compact layout');
+    const frame = stripAnsi(compactTui.captured());
+    assert.ok(!frame.includes('█'), 'compact layout drops the bar');
+    assert.ok(!frame.includes('Steps:'), 'compact layout spends no extra row on the Steps line');
+    assert.ok(maxLineLength(compactTui.captured()) <= 80, 'no line wider than the terminal');
+  } finally {
+    await compactTui.quit();
+  }
+
+  // Completed runs show no step progress anywhere.
+  manager.finishRun(run.id);
+  const done = startDrivenApp(React.createElement(App, { manager, initialRunId: run.id }), 110, 35);
+  try {
+    await done.waitUntil(() => stripAnsi(done.captured()).includes('(of 1)'), 'completed run header renders');
+    const frame = stripAnsi(done.captured());
+    assert.ok(!frame.includes('Steps:'), 'completed run header has no Steps line');
+    assert.ok(!frame.includes('% - 1/2 steps'), 'completed run header has no step fraction');
+  } finally {
+    await done.quit();
+  }
+});

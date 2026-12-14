@@ -87,14 +87,37 @@ export interface RunSummary {
   status: TestRun['status'];
   totalCases: number;
   counts: Record<Status, number>;
+  totalSteps: number;
+  terminalSteps: number;
 }
 
 export function summarizeRun(run: TestRun): RunSummary {
   const counts: Record<Status, number> = { pending: 0, passed: 0, failed: 0, blocked: 0, skipped: 0 };
+  let totalSteps = 0;
+  let terminalSteps = 0;
   for (const snap of run.cases) {
-    counts[deriveCaseStatus(snap.steps, run.executions[snap.caseId])] += 1;
+    const execution = run.executions[snap.caseId];
+    counts[deriveCaseStatus(snap.steps, execution)] += 1;
+    for (const step of snap.steps) {
+      totalSteps += 1;
+      if ((execution?.steps[step.id]?.status ?? 'pending') !== 'pending') terminalSteps += 1;
+    }
   }
-  return { runId: run.id, title: run.title, status: run.status, totalCases: run.cases.length, counts };
+  return { runId: run.id, title: run.title, status: run.status, totalCases: run.cases.length, counts, totalSteps, terminalSteps };
+}
+
+/**
+ * Step-level progress text (AL-24): a bar of `barCells` cells followed by the
+ * terminal-step fraction, e.g. `██████---- 60% - 9/15 steps`. barCells <= 0
+ * drops the bar and keeps only the fraction (compact layouts).
+ */
+export function formatStepProgress(terminalSteps: number, totalSteps: number, barCells = 10): string {
+  const percent = totalSteps > 0 ? Math.round((terminalSteps / totalSteps) * 100) : 0;
+  const fraction = `${percent}% - ${terminalSteps}/${totalSteps} steps`;
+  if (barCells <= 0) return fraction;
+  const filled = totalSteps > 0 ? Math.round((terminalSteps / totalSteps) * barCells) : 0;
+  const bar = `${'█'.repeat(filled)}${'-'.repeat(barCells - filled)}`;
+  return `${bar} ${fraction}`;
 }
 
 export interface PreconditionBlocker {

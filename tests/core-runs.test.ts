@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CaseManager, deriveCaseStatus, summarizeRun } from '../src/core/manager.ts';
+import { CaseManager, deriveCaseStatus, formatStepProgress, summarizeRun } from '../src/core/manager.ts';
 import type { CaseExecution } from '../src/core/types.ts';
 
 function setup() {
@@ -87,9 +87,39 @@ test('recordStepResult and recordCaseResult drive derived case and run statuses'
   assert.ok(updated.finishedAt);
   const summary = summarizeRun(updated);
   assert.deepEqual(summary.counts, { pending: 0, passed: 0, failed: 1, blocked: 0, skipped: 1 });
+  // Step-level progress (AL-24): every recorded step is terminal here.
+  assert.equal(summary.totalSteps, 3);
+  assert.equal(summary.terminalSteps, 3);
 
   const onDisk = JSON.parse(readFileSync(join(manager.projectRoot, '.casemanager', 'runs', `${run.id}.json`), 'utf8')) as typeof updated;
   assert.deepEqual(onDisk, updated);
+});
+
+test('summarizeRun step counts track partial progress; formatStepProgress renders the bar (AL-24)', () => {
+  const { manager, c1, c2 } = setup();
+  const run = manager.createRun({ caseIds: [c1.id, c2.id] });
+
+  let summary = summarizeRun(run);
+  assert.equal(summary.totalSteps, 3);
+  assert.equal(summary.terminalSteps, 0);
+
+  // One of c1's two steps passed: the case still derives pending, but the
+  // step fraction already moved - the gap AL-24 exists to close.
+  const updated = manager.recordStepResult(run.id, c1.id, 's1', 'passed', { note: 'one down' });
+  summary = summarizeRun(updated);
+  assert.equal(summary.counts.pending, 2);
+  assert.equal(summary.terminalSteps, 1);
+
+  // A skipped step is terminal too.
+  const skipped = manager.recordStepResult(run.id, c1.id, 's2', 'skipped');
+  assert.equal(summarizeRun(skipped).terminalSteps, 2);
+
+  assert.equal(formatStepProgress(9, 15), '██████---- 60% - 9/15 steps');
+  assert.equal(formatStepProgress(0, 3), '---------- 0% - 0/3 steps');
+  assert.equal(formatStepProgress(3, 3), '██████████ 100% - 3/3 steps');
+  assert.equal(formatStepProgress(1, 3, 4), '█--- 33% - 1/3 steps');
+  // No bar cells keeps only the fraction (compact layouts).
+  assert.equal(formatStepProgress(9, 15, 0), '60% - 9/15 steps');
 });
 
 test('unknown step or case in a run is rejected', () => {

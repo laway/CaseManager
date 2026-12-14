@@ -331,6 +331,39 @@ test('CLI: precondition checklists gate execute; check-precondition checks/unche
   assert.match(res.stderr, /does not exist/);
 });
 
+test('CLI: run list and run show carry step-level progress alongside case counts (AL-24)', () => {
+  const dir = setupProject();
+  const created = runCli(['--project', dir, 'run', 'create', '--suite', 'cli', '--title', 'Progress run', '--json'], dir);
+  const runId = (JSON.parse(created.stdout) as { id: string }).id;
+  assert.equal(runCli(['--project', dir, 'mark', runId, 'command-case', 's1', '--status', 'passed'], dir).status, 0);
+
+  // The case still derives pending and the case counts are unchanged, but the
+  // step fraction/bar shows the run is a third done.
+  const list = runCli(['--project', dir, 'run', 'list'], dir);
+  assert.equal(list.status, 0, list.stderr);
+  assert.match(list.stdout, /0 passed, 0 failed, 0 blocked, 0 skipped, 1 pending/);
+  assert.match(list.stdout, /█-+ 33% - 1\/3 steps/);
+
+  const shown = runCli(['--project', dir, 'run', 'show', runId], dir);
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.match(shown.stdout, /^Steps: █+-+ 33% - 1\/3 steps$/m);
+
+  const json = runCli(['--project', dir, 'run', 'list', '--json'], dir);
+  const [summary] = JSON.parse(json.stdout) as Array<{ terminalSteps: number; totalSteps: number }>;
+  assert.equal(summary!.terminalSteps, 1);
+  assert.equal(summary!.totalSteps, 3);
+
+  // Completed runs carry no step progress in either view.
+  assert.equal(runCli(['--project', dir, 'mark', runId, 'command-case', '--status', 'passed'], dir).status, 0);
+  const doneList = runCli(['--project', dir, 'run', 'list'], dir);
+  assert.equal(doneList.status, 0, doneList.stderr);
+  assert.match(doneList.stdout, /\[completed\]/);
+  assert.doesNotMatch(doneList.stdout, /\d+% - \d+\/\d+ steps/);
+  const doneShown = runCli(['--project', dir, 'run', 'show', runId], dir);
+  assert.equal(doneShown.status, 0, doneShown.stderr);
+  assert.doesNotMatch(doneShown.stdout, /^Steps:/m);
+});
+
 test('CLI: watch --timeout exits 2 without completing', async () => {
   const dir = setupProject();
   const created = runCli(['--project', dir, 'run', 'create', '--suite', 'cli', '--json'], dir);

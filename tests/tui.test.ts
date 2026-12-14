@@ -100,7 +100,9 @@ test('TUI over fake streams: browse runs/cases, open detail, run a command step,
     await sendAndWait('\t', '[Test Runs]', 'runs tab active again');
     // `d` duplicates the highlighted run; the copy becomes highlighted and
     // is the run the rest of this flow opens and marks.
-    await sendAndWait('d', '(copy)', 'duplicated run listed');
+    // The copy's line carries the step fraction (AL-24); its title truncates
+    // at this width, so the fraction is the layout-independent needle.
+    await sendAndWait('d', '0% - 0/2 steps', 'duplicated run listed');
     await waitUntil(
       () => {
         const copyFile = findCopyRunFile();
@@ -321,13 +323,14 @@ test('startTui enters and leaves the alternate screen (full-screen app behaviour
 
     // External change (as an agent/another terminal would make it): the open
     // TUI must notice via its file watcher and reload the runs list. At 100
-    // columns the run title truncates to 'External reloa...', so wait on that.
+    // columns the run title truncates away (the AL-24 progress suffix takes
+    // the rest), so wait on the sample run's step fraction instead.
     manager.createRun({ title: 'External reload marker' });
     const reloadDeadline = Date.now() + 8000;
-    while (Date.now() < reloadDeadline && !stripAnsi(captured).includes('External reloa')) {
+    while (Date.now() < reloadDeadline && !stripAnsi(captured).includes('0% - 0/2 steps')) {
       await new Promise((r) => setTimeout(r, 25));
     }
-    assert.ok(stripAnsi(captured).includes('External reloa'), 'TUI must auto-reload when JSON files change externally');
+    assert.ok(stripAnsi(captured).includes('0% - 0/2 steps'), 'TUI must auto-reload when JSON files change externally');
 
     stdin.write('q');
     await Promise.race([

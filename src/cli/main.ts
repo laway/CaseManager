@@ -3,7 +3,7 @@ import { Command } from 'commander';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { CaseManager, deriveCaseStatus, summarizeRun } from '../core/manager.js';
+import { CaseManager, deriveCaseStatus, formatStepProgress, summarizeRun, type RunSummary } from '../core/manager.js';
 import { INSTALL_COMMAND, checkForUpdate } from '../core/update.js';
 import type { Status, TestRun } from '../core/types.js';
 
@@ -15,6 +15,18 @@ type AnyStatus = (typeof STATUS_CHOICES)[number];
 function statusTag(status: Status): string {
   const labels: Record<Status, string> = { pending: 'PEND', passed: 'PASS', failed: 'FAIL', blocked: 'BLOCK', skipped: 'SKIP' };
   return `[${labels[status]}]`;
+}
+
+/**
+ * Step progress (AL-24) for one CLI line: the bar widens with the space left
+ * on the line (4-20 cells), the fraction always survives. Piped output has no
+ * columns, so it falls back to 80.
+ */
+function stepProgress(summary: RunSummary, usedChars: number): string {
+  const width = process.stdout.columns ?? 80;
+  const fraction = formatStepProgress(summary.terminalSteps, summary.totalSteps, 0);
+  const barCells = Math.max(4, Math.min(20, width - usedChars - fraction.length - 2));
+  return formatStepProgress(summary.terminalSteps, summary.totalSteps, barCells);
 }
 
 function detailedRun(run: TestRun) {
@@ -246,7 +258,9 @@ runCmd
     }
     for (const s of runs) {
       const c = s.counts;
-      console.log(`${s.runId}  [${s.status}]  ${s.title}  -  ${s.totalCases} case(s): ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending`);
+      const line = `${s.runId}  [${s.status}]  ${s.title}  -  ${s.totalCases} case(s): ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending`;
+      // Completed runs carry no step progress (AL-24): their counts say it all.
+      console.log(s.status === 'completed' ? line : `${line}  ${stepProgress(s, line.length)}`);
     }
   });
 
@@ -264,6 +278,9 @@ runCmd
     const summary = summarizeRun(run);
     console.log(`Run ${run.id} - ${run.title}`);
     console.log(`Status: ${run.status}  Created: ${run.createdAt}${run.finishedAt ? `  Finished: ${run.finishedAt}` : ''}${run.baseCommit ? `  Base commit: ${run.baseCommit}` : ''}`);
+    if (run.status !== 'completed') {
+      console.log(`Steps: ${stepProgress(summary, 'Steps: '.length)}`);
+    }
     if (run.preconditions?.length) {
       console.log('Run setup preconditions:');
       for (const p of run.preconditions) {

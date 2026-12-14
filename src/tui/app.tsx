@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
-import { CaseManager, deriveCaseStatus, preconditionBlockers, summarizeRun, type RunSummary } from '../core/manager.js';
+import { CaseManager, deriveCaseStatus, formatStepProgress, preconditionBlockers, summarizeRun, type RunSummary } from '../core/manager.js';
 import { checkForUpdate } from '../core/update.js';
 import type { CommandRun, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
 import {
@@ -823,6 +823,18 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     );
   }
 
+  /**
+   * Step progress (AL-24) sized to the space left on its line: the bar takes
+   * 4-20 cells, and compact layout drops the bar but keeps the fraction.
+   * `reserved` is everything else on the line besides the fraction itself.
+   */
+  function stepProgressText(summary: RunSummary, reserved: number): string {
+    const fraction = formatStepProgress(summary.terminalSteps, summary.totalSteps, 0);
+    if (compact) return fraction;
+    const barCells = Math.max(4, Math.min(20, lineWidth - reserved - fraction.length - 1));
+    return formatStepProgress(summary.terminalSteps, summary.totalSteps, barCells);
+  }
+
   function renderRuns() {
     const [start, end] = windowRange(runIdx, runsList.length, listPageSize);
     return (
@@ -838,14 +850,41 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
             const c = s.counts;
             const prefix = `${s.runId} `;
             const statusText = `${RUN_STATUS_SHAPES[s.status]} [${s.status}]`;
-            const suffix = ` (${c.passed}/${s.totalCases} passed, ${c.failed} failed, ${c.pending} pending)`;
+            const countsSuffix = ` (${c.passed}/${s.totalCases} passed, ${c.failed} failed, ${c.pending} pending)`;
+            // Size the line as a whole (AL-24): reserve the title (up to 32
+            // cells) first, let the bar take what is left (4-20 cells, none
+            // in compact), then shrink the bar cell by cell - down to the
+            // fraction alone - if the title would be squeezed below a
+            // readable stub or the line would wrap. The usable width is the
+            // box inner width (lineWidth already leaves the frame/padding
+            // out, plus the 4 cells of slack the old -5 budget kept). The
+            // title truncates to its budget - truncate()'s 10-cell floor
+            // would overflow here.
+            const fraction = formatStepProgress(s.terminalSteps, s.totalSteps, 0);
+            const fixed = 2 + prefix.length + statusText.length + 1;
+            const usable = lineWidth + 4;
+            // Completed runs carry no step progress (AL-24).
+            const showProgress = s.status !== 'completed';
+            let barCells = compact || !showProgress
+              ? 0
+              : Math.max(4, Math.min(20, usable - fixed - Math.min(s.title.length, 32) - countsSuffix.length - 2 - fraction.length - 1));
+            let suffix = '';
+            let titleText = '';
+            for (;;) {
+              suffix = showProgress ? `${countsSuffix}  ${formatStepProgress(s.terminalSteps, s.totalSteps, barCells)}` : countsSuffix;
+              const titleBudget = usable - fixed - suffix.length;
+              const shown = Math.max(3, titleBudget);
+              titleText = s.title.length <= shown ? s.title : `${s.title.slice(0, Math.max(0, shown - 3))}...`;
+              if (barCells === 0 || titleBudget >= 6) break;
+              barCells -= 1;
+            }
             return (
               <Text key={s.runId} bold={idx === runIdx} color={idx === runIdx ? theme.selection : theme.foreground}>
                 {idx === runIdx ? '> ' : '  '}
                 {prefix}
                 <RunStatusTag status={s.status} theme={theme} />
                 {' '}
-                {truncate(s.title, Math.max(6, lineWidth - prefix.length - statusText.length - suffix.length - 5))}
+                {titleText}
                 {suffix}
               </Text>
             );
@@ -946,6 +985,14 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     const [start, end] = windowRange(caseIdx, filteredCases.length, listPageSize);
     const summary = summarizeRun(run);
     const c = summary.counts;
+    const countsText = ` - ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending (of ${summary.totalCases})`;
+    const countsBudget = Math.max(10, lineWidth - (4 + run.status.length));
+    // Compact keeps the fraction on the counts line (truncating the counts,
+    // never the fraction); wider layouts get their own Steps line below.
+    const countsLine =
+      compact && run.status !== 'completed'
+        ? `${truncate(countsText, Math.max(4, countsBudget - formatStepProgress(summary.terminalSteps, summary.totalSteps, 0).length - 3))} - ${formatStepProgress(summary.terminalSteps, summary.totalSteps, 0)}`
+        : truncate(countsText, countsBudget);
     return (
       <Box flexDirection="column">
         <Text bold color={theme.heading}>
@@ -953,11 +1000,11 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         </Text>
         <Text color={theme.muted}>
           <RunStatusTag status={run.status} theme={theme} />
-          {truncate(
-            ` - ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending (of ${summary.totalCases})`,
-            Math.max(10, lineWidth - (4 + run.status.length)),
-          )}
+          {countsLine}
         </Text>
+        {compact || run.status === 'completed' ? null : (
+          <Text color={theme.muted}>Steps: {stepProgressText(summary, 'Steps: '.length)}</Text>
+        )}
         {compact ? null : (
           <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, lineWidth - 12))})</Text>
         )}

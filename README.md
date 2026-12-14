@@ -44,6 +44,7 @@ The same core powers four front-ends - a full-screen TUI, a web UI, a scriptable
   # check the remaining items the same way, then execute again - it runs
   ```
 - **Derived statuses** - step results are stored; case and run statuses derive from them (any failed -> failed, any blocked -> blocked, all terminal with a pass -> passed, ...), so the summary can never disagree with the details. Marks can be reset back to pending.
+- **Step-level progress** - the TUI run header and runs list and the CLI `run list`/`run show` show the terminal-step fraction with a text bar next to the case counts (`██████---- 60% - 9/15 steps`), so a case that is 4/5 steps done no longer reads like an untouched one. The bar widens with the terminal; compact layouts keep the fraction without the bar. Completed runs show no step progress - their counts say it all.
 - **Full-screen TUI** - browse test runs and test cases from a top menu (Tab switches), open a run and work down its case list with `p`/`f` pass/fail keys (the cursor advances automatically), run command steps without leaving the terminal, tick precondition checklists with Space, duplicate runs with `d`. It watches the JSON files and reloads live when an agent, another CLI, or an editor changes them. Run saves are serialized with a short-lived file lock, so the TUI, CLI, and an agent can mark the same run concurrently without losing updates (a lock left by a crashed process is taken over automatically).
 
   ![CaseManager TUI - run setup preconditions and cases sections](docs/images/tui-cases.png)
