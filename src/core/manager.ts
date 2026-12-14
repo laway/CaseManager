@@ -1,0 +1,497 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { ZodError } from 'zod';
+import {
+  CreateCaseInputSchema,
+  DEFAULT_CONFIG,
+  SCHEMA_VERSION,
+  TERMINAL_STATUSES,
+  type CaseExecution,
+  type CaseStep,
+  type CaseStepInput,
+  type CommandRun,
+  type ProjectConfig,
+  type RunCaseSnapshot,
+  type Status,
+  type TestCase,
+  type TestRun,
+} from './types.js';
+import { runCommand } from './exec.js';
+import { JsonStore, assertValidId, findProjectRoot, isInitialized } from './store.js';
+
+export function formatZodError(err: ZodError, label: string): Error {
+  const detail = err.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
+  return new Error(`${label}: ${detail}`);
+}
+
+export function slugify(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-')
+    .slice(0, 60)
+    .replace(/-+$/g, '');
+  return slug || 'case';
+}
+
+function uniqueSlug(base: string, taken: ReadonlySet<string>): string {
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n += 1) {
+    const candidate = `${base}-${n}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
+function withStepIds(steps: CaseStepInput[]): CaseStep[] {
+  const seen = new Set<string>();
+  return steps.map((step, index) => {
+    const id = step.id ?? `s${index + 1}`;
+    if (seen.has(id)) throw new Error(`Duplicate step id "${id}" in case`);
+    seen.add(id);
+    const out: CaseStep = { id, action: step.action };
+    if (step.expected !== undefined) out.expected = step.expected;
+    if (step.command !== undefined) out.command = step.command;
+    return out;
+  });
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+export function makeRunId(at: Date = new Date()): string {
+  const stamp = at.toISOString().replace(/\..*$/, '').replace(/:/g, '').replace('T', 't');
+  return `${stamp}-${randomBytes(3).toString('hex')}`;
+}
+
+/** The one place case status is decided: derived from step statuses, never stored. */
+export function deriveCaseStatus(steps: readonly { id: string }[], execution?: CaseExecution): Status {
+  const statuses = steps.map((s) => execution?.steps[s.id]?.status ?? 'pending');
+  if (statuses.includes('failed')) return 'failed';
+  if (statuses.includes('blocked')) return 'blocked';
+  if (statuses.length > 0 && statuses.every((s) => s !== 'pending')) {
+    return statuses.includes('passed') ? 'passed' : 'skipped';
+  }
+  return 'pending';
+}
+
+export interface RunSummary {
+  runId: string;
+  title: string;
+  status: TestRun['status'];
+  totalCases: number;
+  counts: Record<Status, number>;
+}
+
+export function summarizeRun(run: TestRun): RunSummary {
+  const counts: Record<Status, number> = { pending: 0, passed: 0, failed: 0, blocked: 0, skipped: 0 };
+  for (const snap of run.cases) {
+    counts[deriveCaseStatus(snap.steps, run.executions[snap.caseId])] += 1;
+  }
+  return { runId: run.id, title: run.title, status: run.status, totalCases: run.cases.length, counts };
+}
+
+function refreshRunStatus(run: TestRun): void {
+  const derived = run.cases.map((c) => deriveCaseStatus(c.steps, run.executions[c.caseId]));
+  const everyTerminal = run.cases.length > 0 && derived.every((s) => (TERMINAL_STATUSES as readonly Status[]).includes(s));
+  if (everyTerminal) {
+    run.status = 'completed';
+    run.finishedAt ??= nowIso();
+    return;
+  }
+  const anyTouched = Object.values(run.executions).some((e) => Object.keys(e.steps).length > 0);
+  run.status = anyTouched ? 'in-progress' : 'pending';
+  run.finishedAt = null;
+}
+
+export type RunStepCommandOutcome =
+  | { requiresConfirmation: true; command: string; caseId: string; stepId: string }
+  | { requiresConfirmation: false; commandRun: CommandRun; run: TestRun };
+
+function currentGitSha(projectRoot: string): string | null {
+  try {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: projectRoot, encoding: 'utf8' }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export interface ListCasesFilter {
+  suite?: string;
+  tag?: string;
+  search?: string;
+}
+
+const SAMPLE_CASE = {
+  title: 'Sample: verify the workspace is reachable',
+  suite: 'sample',
+  tags: ['smoke'],
+  preconditions: 'Node.js is on PATH',
+  steps: [
+    { action: 'Open any editor and confirm this project folder exists', expected: 'The .casemanager folder is visible' },
+    {
+      action: 'Run the sample command step',
+      expected: 'Output contains: casemanager sample ok',
+      command: `node -e "console.log('casemanager sample ok')"`,
+    },
+  ],
+};
+
+export class CaseManager {
+  readonly store: JsonStore;
+
+  constructor(projectRoot: string) {
+    this.store = new JsonStore(projectRoot);
+  }
+
+  get projectRoot(): string {
+    return this.store.projectRoot;
+  }
+
+  static open(opts: { project?: string; cwd?: string } = {}): CaseManager {
+    return new CaseManager(findProjectRoot(opts));
+  }
+
+  static initProject(targetDir: string): { manager: CaseManager; config: ProjectConfig; sampleCase: TestCase } {
+    const root = resolve(targetDir);
+    if (isInitialized(root)) {
+      throw new Error(`Project at ${root} is already initialized (${join(root, '.casemanager', 'config.json')} exists)`);
+    }
+    const manager = new CaseManager(root);
+    mkdirSync(manager.store.casesDir, { recursive: true });
+    mkdirSync(manager.store.runsDir, { recursive: true });
+    manager.store.saveConfig({ ...DEFAULT_CONFIG });
+    const sampleCase = manager.createCase(SAMPLE_CASE);
+    return { manager, config: { ...DEFAULT_CONFIG }, sampleCase };
+  }
+
+  loadConfig(): ProjectConfig {
+    return this.store.loadConfig();
+  }
+
+  createCase(input: unknown): TestCase {
+    let parsed;
+    try {
+      parsed = CreateCaseInputSchema.parse(input);
+    } catch (err) {
+      if (err instanceof ZodError) throw formatZodError(err, 'Invalid test case');
+      throw err;
+    }
+    if (parsed.id !== undefined) assertValidId(parsed.id, 'case id');
+    const taken = new Set(this.store.loadCases().map((c) => c.id));
+    let id: string;
+    if (parsed.id !== undefined) {
+      if (taken.has(parsed.id)) throw new Error(`Test case id "${parsed.id}" already exists`);
+      id = parsed.id;
+    } else {
+      id = uniqueSlug(slugify(parsed.title), taken);
+    }
+    const at = nowIso();
+    const testCase: TestCase = {
+      schemaVersion: SCHEMA_VERSION,
+      id,
+      title: parsed.title,
+      suite: parsed.suite,
+      tags: [...parsed.tags],
+      ...(parsed.preconditions !== undefined ? { preconditions: parsed.preconditions } : {}),
+      steps: withStepIds(parsed.steps),
+      createdAt: at,
+      updatedAt: at,
+    };
+    this.store.saveCase(testCase);
+    return testCase;
+  }
+
+  getCase(id: string): TestCase {
+    return this.store.loadCase(id);
+  }
+
+  listCases(filter: ListCasesFilter = {}): TestCase[] {
+    const search = filter.search?.toLowerCase();
+    return this.store.loadCases().filter((c) => {
+      if (filter.suite !== undefined && c.suite !== filter.suite) return false;
+      if (filter.tag !== undefined && !c.tags.includes(filter.tag)) return false;
+      if (search) {
+        const haystack = `${c.id} ${c.title} ${c.suite} ${c.tags.join(' ')} ${c.steps.map((s) => s.action).join(' ')}`.toLowerCase();
+        if (!haystack.includes(search)) return false;
+      }
+      return true;
+    });
+  }
+
+  updateCase(id: string, input: unknown): TestCase {
+    const existing = this.store.loadCase(id);
+    let parsed;
+    try {
+      parsed = CreateCaseInputSchema.parse(input);
+    } catch (err) {
+      if (err instanceof ZodError) throw formatZodError(err, 'Invalid test case');
+      throw err;
+    }
+    if (parsed.id !== undefined && parsed.id !== id) {
+      throw new Error(`Case id is immutable: update targets "${id}" but the input says "${parsed.id}"`);
+    }
+    const updated: TestCase = {
+      schemaVersion: SCHEMA_VERSION,
+      id: existing.id,
+      title: parsed.title,
+      suite: parsed.suite,
+      tags: [...parsed.tags],
+      ...(parsed.preconditions !== undefined ? { preconditions: parsed.preconditions } : {}),
+      steps: withStepIds(parsed.steps),
+      createdAt: existing.createdAt,
+      updatedAt: nowIso(),
+    };
+    this.store.saveCase(updated);
+    return updated;
+  }
+
+  deleteCase(id: string): void {
+    this.store.deleteCase(id);
+  }
+
+  createRun(opts: { title?: string; caseIds?: string[]; suite?: string; tags?: string[] } = {}): TestRun {
+    let selected: TestCase[];
+    if (opts.caseIds && opts.caseIds.length > 0) {
+      const seen = new Set<string>();
+      selected = [];
+      for (const id of opts.caseIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        selected.push(this.store.loadCase(id));
+      }
+    } else {
+      selected = this.store.loadCases().filter((c) => {
+        if (opts.suite !== undefined && c.suite !== opts.suite) return false;
+        if (opts.tags && !opts.tags.every((t) => c.tags.includes(t))) return false;
+        return true;
+      });
+    }
+    if (selected.length === 0) {
+      throw new Error('No test cases selected for the run (check suite/tag filters, or create a case first)');
+    }
+    let runId = makeRunId();
+    for (let attempt = 0; attempt < 5 && this.store.runExists(runId); attempt += 1) runId = makeRunId();
+    const at = nowIso();
+    const run: TestRun = {
+      schemaVersion: SCHEMA_VERSION,
+      id: runId,
+      title: opts.title?.trim() ? opts.title : `Test run ${at.slice(0, 10)}`,
+      status: 'pending',
+      createdAt: at,
+      finishedAt: null,
+      baseCommit: currentGitSha(this.projectRoot),
+      cases: selected.map((c): RunCaseSnapshot => ({
+        caseId: c.id,
+        titleSnapshot: c.title,
+        suite: c.suite,
+        tags: [...c.tags],
+        steps: c.steps.map((s) => ({ ...s })),
+      })),
+      executions: {},
+    };
+    this.store.saveRun(run);
+    return run;
+  }
+
+  duplicateRun(runId: string, opts: { title?: string } = {}): TestRun {
+    const source = this.store.loadRun(runId);
+    let newId = makeRunId();
+    for (let attempt = 0; attempt < 5 && this.store.runExists(newId); attempt += 1) newId = makeRunId();
+    const at = nowIso();
+    const copy: TestRun = {
+      schemaVersion: SCHEMA_VERSION,
+      id: newId,
+      title: opts.title?.trim() ? opts.title : `${source.title} (copy)`,
+      status: 'pending',
+      createdAt: at,
+      finishedAt: null,
+      baseCommit: currentGitSha(this.projectRoot),
+      cases: source.cases.map((snap) => ({
+        caseId: snap.caseId,
+        titleSnapshot: snap.titleSnapshot,
+        suite: snap.suite,
+        tags: [...snap.tags],
+        steps: snap.steps.map((s) => ({ ...s })),
+      })),
+      executions: {},
+    };
+    this.store.saveRun(copy);
+    return copy;
+  }
+
+  listRuns(limit?: number): TestRun[] {
+    const runs = this.store.loadRuns();
+    return limit === undefined ? runs : runs.slice(0, limit);
+  }
+
+  getRun(runId: string): TestRun {
+    return this.store.loadRun(runId);
+  }
+
+  private snapshotCase(run: TestRun, caseId: string): RunCaseSnapshot {
+    const snap = run.cases.find((c) => c.caseId === caseId);
+    if (!snap) throw new Error(`Case "${caseId}" is not part of run "${run.id}"`);
+    return snap;
+  }
+
+  private ensureExecution(run: TestRun, caseId: string): CaseExecution {
+    let execution = run.executions[caseId];
+    if (!execution) {
+      execution = { note: '', executor: '', steps: {} };
+      run.executions[caseId] = execution;
+    }
+    return execution;
+  }
+
+  recordStepResult(
+    runId: string,
+    caseId: string,
+    stepId: string,
+    status: Status,
+    opts: { note?: string; executor?: string } = {},
+  ): TestRun {
+    const run = this.store.loadRun(runId);
+    const snap = this.snapshotCase(run, caseId);
+    if (!snap.steps.some((s) => s.id === stepId)) {
+      throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
+    }
+    if (status === 'pending') {
+      // Reset: drop the step execution entirely (including any commandRun
+      // evidence). The case note/executor container is kept.
+      const execution = this.ensureExecution(run, caseId);
+      delete execution.steps[stepId];
+      if (opts.executor !== undefined) execution.executor = opts.executor;
+      refreshRunStatus(run);
+      this.store.saveRun(run);
+      return run;
+    }
+    const execution = this.ensureExecution(run, caseId);
+    const previous = execution.steps[stepId];
+    execution.steps[stepId] = {
+      status,
+      note: opts.note ?? previous?.note ?? '',
+      updatedAt: nowIso(),
+      ...(previous?.commandRun ? { commandRun: previous.commandRun } : {}),
+    };
+    if (opts.executor !== undefined) execution.executor = opts.executor;
+    refreshRunStatus(run);
+    this.store.saveRun(run);
+    return run;
+  }
+
+  recordCaseResult(
+    runId: string,
+    caseId: string,
+    status: Status,
+    opts: { note?: string; executor?: string } = {},
+  ): TestRun {
+    const run = this.store.loadRun(runId);
+    const snap = this.snapshotCase(run, caseId);
+    if (status === 'pending') {
+      // Reset the whole case: drop its execution record (steps, note, executor).
+      delete run.executions[caseId];
+      refreshRunStatus(run);
+      this.store.saveRun(run);
+      return run;
+    }
+    const execution = this.ensureExecution(run, caseId);
+    for (const step of snap.steps) {
+      const previous = execution.steps[step.id];
+      execution.steps[step.id] = {
+        status,
+        note: previous?.note ?? '',
+        updatedAt: nowIso(),
+        ...(previous?.commandRun ? { commandRun: previous.commandRun } : {}),
+      };
+    }
+    execution.note = opts.note ?? execution.note;
+    if (opts.executor !== undefined) execution.executor = opts.executor;
+    refreshRunStatus(run);
+    this.store.saveRun(run);
+    return run;
+  }
+
+  finishRun(runId: string): TestRun {
+    const run = this.store.loadRun(runId);
+    run.status = 'completed';
+    run.finishedAt ??= nowIso();
+    this.store.saveRun(run);
+    return run;
+  }
+
+  async runStepCommand(
+    runId: string,
+    caseId: string,
+    stepId: string,
+    opts: { confirm?: boolean; executor?: string } = {},
+  ): Promise<RunStepCommandOutcome> {
+    const run = this.store.loadRun(runId);
+    const snap = this.snapshotCase(run, caseId);
+    const step = snap.steps.find((s) => s.id === stepId);
+    if (!step) throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
+    if (!step.command) throw new Error(`Step "${stepId}" of case "${caseId}" has no command to run`);
+    if (!opts.confirm) {
+      return { requiresConfirmation: true, command: step.command, caseId, stepId };
+    }
+    const config = this.store.loadConfig();
+    const result = await runCommand(step.command, {
+      cwd: this.projectRoot,
+      timeoutMs: config.commandTimeoutMs,
+      maxOutputChars: config.maxOutputChars,
+    });
+    const commandRun: CommandRun = {
+      command: step.command,
+      exitCode: result.exitCode,
+      durationMs: result.durationMs,
+      timedOut: result.timedOut,
+      outputTruncated: result.outputTruncated,
+      output: result.output,
+      confirmed: true,
+      ranAt: nowIso(),
+    };
+    const execution = this.ensureExecution(run, caseId);
+    const previous = execution.steps[stepId];
+    execution.steps[stepId] = {
+      status: previous?.status ?? 'pending',
+      note: previous?.note ?? '',
+      updatedAt: nowIso(),
+      commandRun,
+    };
+    if (opts.executor !== undefined) execution.executor = opts.executor;
+    refreshRunStatus(run);
+    this.store.saveRun(run);
+    return { requiresConfirmation: false, commandRun, run };
+  }
+
+  getSummary(): {
+    projectRoot: string;
+    totalCases: number;
+    suites: Record<string, number>;
+    totalRuns: number;
+    lastRun: RunSummary | null;
+  } {
+    const cases = this.store.loadCases();
+    const suites: Record<string, number> = {};
+    for (const c of cases) suites[c.suite] = (suites[c.suite] ?? 0) + 1;
+    const runs = this.store.loadRuns();
+    return {
+      projectRoot: this.projectRoot,
+      totalCases: cases.length,
+      suites,
+      totalRuns: runs.length,
+      lastRun: runs.length > 0 ? summarizeRun(runs[0]!) : null,
+    };
+  }
+
+  gitSha(): string | null {
+    return currentGitSha(this.projectRoot);
+  }
+
+  runsDirPath(): string {
+    return this.store.runsDir;
+  }
+}

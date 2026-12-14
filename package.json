@@ -1,0 +1,38 @@
+{
+  "name": "@alexlaway/casemanager",
+  "version": "0.1.0",
+  "description": "Console test case / test run manager: committable JSON storage, CLI, MCP server and TUI",
+  "type": "module",
+  "bin": {
+    "casemanager": "./dist/cli/main.js",
+    "casemanager-mcp": "./dist/mcp/server.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepublishOnly": "npm run build",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --import tsx --test \"tests/*.test.ts\""
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.5.0",
+    "commander": "^15.1.0",
+    "ink": "^8.0.0",
+    "react": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.3.0",
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.3"
+  }
+}

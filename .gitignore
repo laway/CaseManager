@@ -1,0 +1,8 @@
+node_modules/
+dist/
+records/
+*.tgz
+
+# Local machine setup (not part of the distributed repo)
+/opencode.json
+/.casemanager/
