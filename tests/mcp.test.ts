@@ -26,8 +26,9 @@ class McpClient {
   private pending = new Map<number, { resolve: (r: JsonRpcResponse) => void; reject: (e: Error) => void }>();
   private nextId = 1;
 
-  constructor(projectDir: string, serverPath: string = serverJs) {
-    this.child = spawn(process.execPath, [serverPath, '--project', projectDir], { stdio: ['pipe', 'pipe', 'pipe'] });
+  constructor(projectDir: string, serverPath: string = serverJs, opts: { omitProject?: boolean; cwd?: string } = {}) {
+    const args = opts.omitProject ? [serverPath] : [serverPath, '--project', projectDir];
+    this.child = spawn(process.execPath, args, { stdio: ['pipe', 'pipe', 'pipe'], cwd: opts.cwd });
     const rl = createInterface({ input: this.child.stdout! });
     rl.on('line', (line) => {
       if (!line.trim()) return;
@@ -356,6 +357,38 @@ test('MCP get_run_statistics: totals + per-case over seeded runs; bogus sinceCom
       () => client.callTool('get_run_statistics', { sinceCommit: 'no-such-commit-xyz' }),
       /Cannot resolve commit "no-such-commit-xyz"/,
     );
+  } finally {
+    client.close();
+  }
+});
+
+test('MCP server without --project in an uninitialized directory starts, reports init per tool call, then works once initialized', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-mcp-noproj-'));
+
+  const client = new McpClient(dir, serverJs, { omitProject: true, cwd: dir });
+  try {
+    const initRes = await client.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'casemanager-test', version: '0' },
+    });
+    assert.ok(initRes.result, 'initialize must answer even though no .casemanager/config.json exists yet');
+    client.notify('notifications/initialized');
+
+    const listRes = await client.request('tools/list', {});
+    const tools = (listRes.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    assert.ok(tools.includes('list_cases'));
+
+    await assert.rejects(() => client.callTool('list_cases', {}), /casemanager init/);
+
+    // Initializing the inferred project while the server runs: the next tool
+    // call resolves it without a restart.
+    const init = spawn(process.execPath, [cliJs, 'init'], { cwd: dir, encoding: 'utf8' });
+    await new Promise<void>((resolvePromise, reject) => {
+      init.on('exit', (code) => (code === 0 ? resolvePromise() : reject(new Error(`cli init exited ${code}`))));
+    });
+    const listed = (await client.callTool('list_cases', {})) as Array<{ id: string }>;
+    assert.ok(listed.length >= 1, 'list_cases must work after init in the inferred directory');
   } finally {
     client.close();
   }

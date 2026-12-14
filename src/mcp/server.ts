@@ -50,9 +50,20 @@ function detailedRun(run: TestRun) {
   };
 }
 
-export function createMcpServer(manager: CaseManager): McpServer {
+export function createMcpServer(managerOrResolve: CaseManager | (() => CaseManager)): McpServer {
+  const resolveManager = typeof managerOrResolve === 'function' ? managerOrResolve : () => managerOrResolve;
+  let initialManager: CaseManager | undefined;
+  try {
+    initialManager = resolveManager();
+  } catch {
+    // Uninitialized inferred project: the server still starts; tool calls
+    // re-resolve and report the missing .casemanager/config.json.
+    initialManager = undefined;
+  }
   const server = new McpServer({ name: 'casemanager', version: '0.1.0' });
-  const scope = `All tools operate on the single CaseManager project at ${manager.projectRoot} (its .casemanager folder).`;
+  const scope = initialManager
+    ? `All tools operate on the single CaseManager project at ${initialManager.projectRoot} (its .casemanager folder).`
+    : `All tools operate on the CaseManager project found walking up from ${resolve(process.cwd())} (its .casemanager folder). No .casemanager/config.json exists there yet - tool calls fail until that project runs "casemanager init".`;
 
   // Completion notifications: watch run files and notify this client once
   // when a run transitions to completed (whoever marked the last step - this
@@ -61,7 +72,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
   // either way.
   const knownStatuses = new Map<string, TestRun['status']>();
   try {
-    for (const existing of manager.listRuns()) knownStatuses.set(existing.id, existing.status);
+    for (const existing of resolveManager().listRuns()) knownStatuses.set(existing.id, existing.status);
   } catch {
     // A malformed run file should not stop the server; the first successful reload below re-baselines.
   }
@@ -69,7 +80,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
   const checkRuns = async () => {
     let runs: TestRun[];
     try {
-      runs = manager.listRuns();
+      runs = resolveManager().listRuns();
     } catch (err) {
       console.error(`casemanager MCP watcher: ${err instanceof Error ? err.message : String(err)}`);
       return;
@@ -100,35 +111,37 @@ export function createMcpServer(manager: CaseManager): McpServer {
       }
     }
   };
-  let watcher: ReturnType<typeof watch> | undefined;
-  try {
-    watcher = watch(manager.store.runsDir, (_event, filename) => {
-      if (filename && !String(filename).endsWith('.json')) return;
-      if (notifyTimer) clearTimeout(notifyTimer);
-      notifyTimer = setTimeout(() => {
-        void checkRuns();
-      }, 150);
-      notifyTimer.unref?.();
-    });
-    watcher.on('error', () => {
-      // Watching is best-effort; tool calls still work without it.
-    });
-  } catch {
-    watcher = undefined;
-  }
-  const previousOnClose = server.server.onclose;
-  server.server.onclose = () => {
-    if (notifyTimer) clearTimeout(notifyTimer);
+  if (initialManager) {
+    let watcher: ReturnType<typeof watch> | undefined;
     try {
-      watcher?.close();
+      watcher = watch(initialManager.store.runsDir, (_event, filename) => {
+        if (filename && !String(filename).endsWith('.json')) return;
+        if (notifyTimer) clearTimeout(notifyTimer);
+        notifyTimer = setTimeout(() => {
+          void checkRuns();
+        }, 150);
+        notifyTimer.unref?.();
+      });
+      watcher.on('error', () => {
+        // Watching is best-effort; tool calls still work without it.
+      });
     } catch {
-      // already closed
+      watcher = undefined;
     }
-    previousOnClose?.();
-  };
+    const previousOnClose = server.server.onclose;
+    server.server.onclose = () => {
+      if (notifyTimer) clearTimeout(notifyTimer);
+      try {
+        watcher?.close();
+      } catch {
+        // already closed
+      }
+      previousOnClose?.();
+    };
+  }
 
   server.registerTool('get_project_summary', { description: `${scope} Return project totals: case counts by suite, run count and the last run summary.` }, async () =>
-    textResult(manager.getSummary()),
+    textResult(resolveManager().getSummary()),
   );
 
   server.registerTool(
@@ -139,7 +152,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
         sinceCommit: z.string().min(1).optional(),
       }),
     },
-    async ({ sinceCommit }) => textResult(manager.getRunStatistics({ sinceCommit })),
+    async ({ sinceCommit }) => textResult(resolveManager().getRunStatistics({ sinceCommit })),
   );
 
   server.registerTool(
@@ -152,13 +165,13 @@ export function createMcpServer(manager: CaseManager): McpServer {
         search: z.string().optional(),
       }),
     },
-    async ({ suite, tag, search }) => textResult(manager.listCases({ suite, tag, search })),
+    async ({ suite, tag, search }) => textResult(resolveManager().listCases({ suite, tag, search })),
   );
 
   server.registerTool(
     'get_case',
     { description: `${scope} Read one full test case definition by id.`, inputSchema: z.object({ id: z.string().min(1) }) },
-    async ({ id }) => textResult(manager.getCase(id)),
+    async ({ id }) => textResult(resolveManager().getCase(id)),
   );
 
   server.registerTool(
@@ -174,7 +187,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
         steps: z.array(stepInputSchema).min(1),
       }),
     },
-    async (args) => textResult(manager.createCase(args)),
+    async (args) => textResult(resolveManager().createCase(args)),
   );
 
   server.registerTool(
@@ -190,7 +203,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
         steps: z.array(stepInputSchema).min(1),
       }),
     },
-    async ({ id, ...rest }) => textResult(manager.updateCase(id, rest)),
+    async ({ id, ...rest }) => textResult(resolveManager().updateCase(id, rest)),
   );
 
   server.registerTool(
@@ -200,9 +213,9 @@ export function createMcpServer(manager: CaseManager): McpServer {
       inputSchema: z.object({ id: z.string().min(1), confirm: z.boolean().describe('Must be true to actually delete') }),
     },
     async ({ id, confirm }) => {
-      manager.getCase(id);
+      resolveManager().getCase(id);
       if (!confirm) return textResult({ requiresConfirmation: true, id, action: 'delete_case' });
-      manager.deleteCase(id);
+      resolveManager().deleteCase(id);
       return textResult({ deleted: id });
     },
   );
@@ -219,13 +232,13 @@ export function createMcpServer(manager: CaseManager): McpServer {
         preconditions: preconditionInputSchema.optional(),
       }),
     },
-    async (args) => textResult(manager.createRun(args)),
+    async (args) => textResult(resolveManager().createRun(args)),
   );
 
   server.registerTool(
     'list_runs',
     { description: `${scope} List run summaries, newest first.`, inputSchema: z.object({ limit: z.number().int().positive().optional() }) },
-    async ({ limit }) => textResult(manager.listRuns(limit).map(summarizeRun)),
+    async ({ limit }) => textResult(resolveManager().listRuns(limit).map(summarizeRun)),
   );
 
   server.registerTool(
@@ -235,7 +248,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
       inputSchema: z.object({ runId: z.string().min(1), caseId: z.string().optional() }),
     },
     async ({ runId, caseId }) => {
-      const run = manager.getRun(runId);
+      const run = resolveManager().getRun(runId);
       if (!caseId) return textResult(detailedRun(run));
       const snap = run.cases.find((c) => c.caseId === caseId);
       if (!snap) throw new Error(`Case "${caseId}" is not part of run "${run.id}"`);
@@ -261,7 +274,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
       }),
     },
     async ({ runId, caseId, stepId, status, note, executor }) =>
-      textResult(manager.recordStepResult(runId, caseId, stepId, status, { note, executor })),
+      textResult(resolveManager().recordStepResult(runId, caseId, stepId, status, { note, executor })),
   );
 
   server.registerTool(
@@ -276,7 +289,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
         executor: z.string().optional(),
       }),
     },
-    async ({ runId, caseId, status, note, executor }) => textResult(manager.recordCaseResult(runId, caseId, status, { note, executor })),
+    async ({ runId, caseId, status, note, executor }) => textResult(resolveManager().recordCaseResult(runId, caseId, status, { note, executor })),
   );
 
   server.registerTool(
@@ -292,7 +305,7 @@ export function createMcpServer(manager: CaseManager): McpServer {
       }),
     },
     async ({ runId, caseId, stepId, confirm, executor }) => {
-      const outcome = await manager.runStepCommand(runId, caseId, stepId, { confirm: confirm === true, executor });
+      const outcome = await resolveManager().runStepCommand(runId, caseId, stepId, { confirm: confirm === true, executor });
       if (outcome.requiresConfirmation) {
         return textResult({ requiresConfirmation: true, command: outcome.command, caseId, stepId });
       }
@@ -315,8 +328,8 @@ export function createMcpServer(manager: CaseManager): McpServer {
     async ({ runId, caseId, preconditionId, checked, executor }) =>
       textResult(
         caseId
-          ? manager.setCasePreconditionChecked(runId, caseId, preconditionId, checked, { executor })
-          : manager.setRunPreconditionChecked(runId, preconditionId, checked, { executor }),
+          ? resolveManager().setCasePreconditionChecked(runId, caseId, preconditionId, checked, { executor })
+          : resolveManager().setRunPreconditionChecked(runId, preconditionId, checked, { executor }),
       ),
   );
 
@@ -326,16 +339,32 @@ export function createMcpServer(manager: CaseManager): McpServer {
       description: `${scope} Mark a run completed (sets finishedAt). Recording a result afterwards reopens it.`,
       inputSchema: z.object({ runId: z.string().min(1) }),
     },
-    async ({ runId }) => textResult(manager.finishRun(runId)),
+    async ({ runId }) => textResult(resolveManager().finishRun(runId)),
   );
 
   return server;
 }
 
 export function startMcpServer(project?: string): void {
-  const manager = CaseManager.open({ project });
-  serveStdio(() => createMcpServer(manager));
-  console.error(`casemanager MCP server listening on stdio for project ${manager.projectRoot}`);
+  let cached: CaseManager | undefined;
+  if (project !== undefined) {
+    // An explicit --project is a config claim: fail fast when it is wrong.
+    cached = CaseManager.open({ project });
+  } else {
+    try {
+      cached = CaseManager.open({});
+    } catch {
+      // No project walking up from cwd yet: stay up and let each tool call
+      // resolve (and report "casemanager init") until one is initialized.
+    }
+  }
+  const resolveManager = (): CaseManager => (cached ??= CaseManager.open({ project }));
+  serveStdio(() => createMcpServer(resolveManager));
+  console.error(
+    cached
+      ? `casemanager MCP server listening on stdio for project ${cached.projectRoot}`
+      : `casemanager MCP server listening on stdio (no CaseManager project found walking up from ${process.cwd()} yet; run "casemanager init" there to enable tools)`,
+  );
 }
 
 function parseProjectArg(argv: string[]): string | undefined {
