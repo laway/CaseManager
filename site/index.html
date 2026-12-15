@@ -5,119 +5,475 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CaseManager - test cases and runs as JSON in your repo</title>
   <meta name="description" content="Your agent drafts test cases, executes command steps and records step-level evidence over MCP - and you review the JSON diff. No server, no account, no database.">
+  <meta name="theme-color" content="#080c17">
   <link rel="stylesheet" href="style.css">
+  <script src="main.js" defer></script>
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
+
   <header class="site-header">
-    <nav aria-label="Links">
-      <a href="https://github.com/laway/CaseManager">GitHub</a>
-      <a href="https://www.npmjs.com/package/@alexlaway/casemanager">npm</a>
-      <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">Tutorial</a>
-    </nav>
+    <div class="wrap header-inner">
+      <a class="brand" href="#top" aria-label="CaseManager home">
+        <span class="brand-mark" aria-hidden="true">[x]</span> casemanager
+      </a>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>
+        <span class="menu-bars" aria-hidden="true"></span>
+        <span class="sr-only">Menu</span>
+      </button>
+      <nav id="site-nav" aria-label="Main">
+        <a href="#how">How it works</a>
+        <a href="#in-git">In git</a>
+        <a href="#demos">Demos</a>
+        <a href="#try-it">Install</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">Tutorial</a>
+        <a class="nav-cta" href="https://github.com/laway/CaseManager">GitHub</a>
+      </nav>
+    </div>
   </header>
 
-  <main>
-    <h1>CaseManager</h1>
-    <p class="lede">Your agent drafts test cases, executes command steps, and records
-      step-level evidence over MCP - and you review the JSON diff, like any other
-      change in git. Test documentation lives next to the code it describes, not
-      in a wiki, a spreadsheet, or a tool with its own login and database.</p>
-    <p>Requires <strong>Node &ge; 22</strong>. No server, no account, and no
-      database to host: everything is committable JSON in one
-      <code>.casemanager/</code> folder in your project.</p>
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero" id="top">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="badge"><span class="dot" aria-hidden="true"></span> Test cases for the age of coding agents</p>
+          <h1>Test evidence that lives <span class="hl">next to your code</span>.</h1>
+          <p class="lede">Your agent drafts test cases, executes command steps, and
+            records step-level evidence over MCP - and you review the JSON diff,
+            like any other change in git.</p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#try-it">Get started <span aria-hidden="true">&rarr;</span></a>
+            <a class="btn btn-ghost" href="https://github.com/laway/CaseManager">
+              <svg class="gh" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+              View on GitHub</a>
+          </div>
+          <div class="install" data-copy="npm install -g @alexlaway/casemanager">
+            <pre><code><span class="prompt" aria-hidden="true">$ </span>npm install -g @alexlaway/casemanager</code></pre>
+          </div>
+          <ul class="chips" aria-label="At a glance">
+            <li>Node &ge; 22</li>
+            <li>No server</li>
+            <li>No account</li>
+            <li>No database</li>
+            <li>MIT</li>
+          </ul>
+        </div>
 
-    <section aria-labelledby="demos">
-      <h2 id="demos">See it in 30 seconds</h2>
-      <figure>
-        <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-tui.gif"
-             alt="TUI demo: ticking run and case preconditions with Space, running the gated command step with r/y, and marking steps passed with p until the run completes"
-             width="900" height="506">
-        <figcaption>The terminal UI: tick preconditions, run the gated command
-          step, mark steps passed until the run completes.</figcaption>
-      </figure>
-      <figure>
-        <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-cli.gif"
-             alt="CLI demo: creating a run, the gated command step refusing while preconditions are unchecked, checking them, executing the step, marking and finishing the run, and the git diff of the resulting JSON"
-             width="900" height="506">
-        <figcaption>The same loop from the shell, closing on the
-          <code>git diff</code> of the run file - the evidence, in git.</figcaption>
-      </figure>
-      <p>Want a finished run before installing anything?
-        <a href="https://github.com/laway/CaseManager/tree/main/examples/demo-project">The bundled demo project</a>
-        carries a <a href="https://github.com/laway/CaseManager/blob/main/examples/demo-project/.casemanager/runs/2026-12-15t114845-302f2c.json">completed sample run</a>,
-        every case passed, including the command steps gated by preconditions.</p>
+        <figure class="window hero-term" aria-labelledby="hero-term-cap">
+          <div class="window-bar">
+            <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+            <b>~/demo-project - bash</b>
+            <button class="replay" type="button" hidden>Replay</button>
+          </div>
+          <pre class="replay-body"><code><span class="ln"><span class="ps">$</span> CASE=demo-command-step-gated-by-preconditions</span>
+<span class="ln"><span class="ps">$</span> casemanager run create --title "CLI demo" --case $CASE \
+    --precondition "Demo environment is ready"</span>
+<span class="ln out">Created run 2026-12-15t141457-54bbe9 - CLI demo (1 case(s))</span>
+<span class="ln"><span class="ps">$</span> casemanager execute $RUN $CASE s2 --yes</span>
+<span class="ln err">Cannot run command for step "s2" of case "demo-command-step-gated-by-
+preconditions": unchecked precondition(s): "Demo environment is ready"
+(run-level); ... Check them off first</span>
+<span class="ln"><span class="ps">$</span> casemanager check-precondition $RUN p1 --executor demo</span>
+<span class="ln out">Checked run-level precondition p1 in run 2026-12-15t141457-54bbe9</span>
+<span class="ln cm"># ...and the two case preconditions, server and p2</span>
+<span class="ln"><span class="ps">$</span> casemanager execute $RUN $CASE s2 --yes --mark passed</span>
+<span class="ln out">$ node -e "console.log('precondition demo ran')"
+precondition demo ran
+<span class="ok">exit=0 duration=77ms</span></span>
+<span class="ln out">Marked step s2 of demo-command-step-gated-by-preconditions as passed</span>
+<span class="ln"><span class="ps">$</span> casemanager run finish $RUN</span>
+<span class="ln out"><span class="ok">Summary: 1 passed, 0 failed, 0 blocked, 0 skipped, 0 pending (of 1)</span></span>
+<span class="ln"><span class="ps">$</span> git status --short -uall</span>
+<span class="ln out"><span class="add">?? .casemanager/runs/2026-12-15t141457-54bbe9.json</span></span>
+<span class="ln last"><span class="ps">$</span> <span class="cursor" aria-hidden="true"></span></span></code></pre>
+          <figcaption id="hero-term-cap" class="sr-only">Real CLI output: a command step refuses to
+            run until its preconditions are checked, then runs, is marked passed, and the
+            run lands as a new JSON file in git.</figcaption>
+        </figure>
+      </div>
     </section>
 
+    <!-- How it works -->
+    <section class="band" aria-labelledby="how">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">How it works</p>
+          <h2 id="how">Three steps, all of them reviewable</h2>
+        </div>
+        <ol class="steps">
+          <li>
+            <span class="step-n" aria-hidden="true">01</span>
+            <h3>The agent drafts cases</h3>
+            <p>Over MCP, your coding agent writes test cases with steps,
+              expected results and preconditions - as plain JSON in
+              <code>.casemanager/</code>.</p>
+          </li>
+          <li class="parallel">
+            <p class="parallel-label"><span class="step-n" aria-hidden="true">02</span> In parallel, on the same run</p>
+            <div class="lane">
+              <span class="who who-agent">Agent</span>
+              <h3>The agent runs its tests</h3>
+              <p>Command steps refuse to run until their preconditions are
+                ticked, and only after explicit confirmation. Output, exit code
+                and duration are stored with the step.</p>
+            </div>
+            <div class="lane">
+              <span class="who who-you">You</span>
+              <h3>You run yours</h3>
+              <p>Work the manual steps in the TUI or web UI: tick preconditions,
+                mark each step pass or fail. Both sides save to the same run file
+                and see each other's marks live.</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-n" aria-hidden="true">03</span>
+            <h3>You review the diff</h3>
+            <p>The run lands as a file change. Review it, commit it, and the
+              evidence travels with the code it describes.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- What lands in git -->
+    <section aria-labelledby="in-git">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">What lands in git</p>
+          <h2 id="in-git">Plain files you can read in a pull request</h2>
+          <p class="section-lede">A case is the definition. A run snapshots the cases it
+            tested and stores what actually happened - the excerpts below are from the
+            <a href="https://github.com/laway/CaseManager/blob/main/examples/demo-project/.casemanager/runs/2026-12-15t114845-302f2c.json">completed sample run</a>
+            in the demo project.</p>
+        </div>
+        <div class="json-pair">
+          <div class="term" data-copy-from="code">
+            <div class="term-title"><span>.casemanager/cases/demo-command-step-gated-by-preconditions.json</span></div>
+            <pre><code>{
+  <span class="k">"id"</span>: <span class="s">"demo-command-step-gated-by-preconditions"</span>,
+  <span class="k">"title"</span>: <span class="s">"Demo: command step gated by preconditions"</span>,
+  <span class="k">"suite"</span>: <span class="s">"demo"</span>,
+  <span class="k">"preconditions"</span>: [
+    { <span class="k">"id"</span>: <span class="s">"server"</span>, <span class="k">"text"</span>: <span class="s">"Demo server is reachable"</span> },
+    { <span class="k">"id"</span>: <span class="s">"p2"</span>, <span class="k">"text"</span>: <span class="s">"Test account is signed in"</span> }
+  ],
+  <span class="k">"steps"</span>: [
+    {
+      <span class="k">"id"</span>: <span class="s">"s2"</span>,
+      <span class="k">"action"</span>: <span class="s">"Run the demo command step"</span>,
+      <span class="k">"expected"</span>: <span class="s">"Output contains: precondition demo ran"</span>,
+      <span class="k">"command"</span>: <span class="s">"node -e \"console.log('precondition demo ran')\""</span>
+    }
+  ]
+}</code></pre>
+          </div>
+          <div class="term" data-copy-from="code">
+            <div class="term-title"><span>.casemanager/runs/2026-12-15t114845-302f2c.json</span><em>excerpt</em></div>
+            <pre><code><span class="k">"status"</span>: <span class="s">"completed"</span>,
+<span class="k">"baseCommit"</span>: <span class="s">"a862747"</span>,
+<span class="k">"executions"</span>: {
+  <span class="k">"demo-command-step-gated-by-preconditions"</span>: {
+    <span class="k">"steps"</span>: {
+      <span class="k">"s2"</span>: {
+        <span class="k">"status"</span>: <span class="ok">"passed"</span>,
+        <span class="k">"commandRun"</span>: {
+          <span class="k">"exitCode"</span>: <span class="n">0</span>,
+          <span class="k">"durationMs"</span>: <span class="n">74</span>,
+          <span class="k">"output"</span>: <span class="s">"precondition demo ran\n"</span>,
+          <span class="k">"confirmed"</span>: <span class="n">true</span>,
+          <span class="k">"ranAt"</span>: <span class="s">"2026-12-15T11:48:54.399Z"</span>
+        }
+      }
+    },
+    <span class="k">"preconditions"</span>: {
+      <span class="k">"server"</span>: { <span class="k">"checkedBy"</span>: <span class="s">"demo"</span>, ... },
+      <span class="k">"p2"</span>: { <span class="k">"checkedBy"</span>: <span class="s">"demo"</span>, ... }
+    }
+  }
+}</code></pre>
+          </div>
+        </div>
+        <ul class="callouts">
+          <li><strong>Who checked what, and when</strong> Every precondition records its checker and time.</li>
+          <li><strong>The command and its output</strong> Exit code, duration and the captured output, never an automatic verdict.</li>
+          <li><strong>Which code was tested</strong> <code>baseCommit</code> ties the run to the commit it ran against.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Demos -->
+    <section class="band" aria-labelledby="demos">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">See it in 30 seconds</p>
+          <h2 id="demos">One core, four front-ends</h2>
+          <p class="section-lede">The CLI, the full-screen TUI, the web UI and the MCP server all
+            operate on the same files the same way.</p>
+        </div>
+        <div class="tabs" data-tabs>
+          <div class="tab-list" role="tablist" aria-label="Demos" hidden>
+            <button type="button" role="tab" id="tab-cli" aria-controls="panel-cli" aria-selected="true">CLI</button>
+            <button type="button" role="tab" id="tab-tui" aria-controls="panel-tui" aria-selected="false" tabindex="-1">TUI</button>
+            <button type="button" role="tab" id="tab-web" aria-controls="panel-web" aria-selected="false" tabindex="-1">Web UI</button>
+          </div>
+          <div class="tab-panel" id="panel-cli" role="tabpanel" aria-labelledby="tab-cli">
+            <h3 class="panel-title">CLI</h3>
+            <figure class="window">
+              <div class="window-bar"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><b>bash</b></div>
+              <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-cli.gif"
+                   alt="CLI demo: creating a run, the gated command step refusing while preconditions are unchecked, checking them, executing the step, marking and finishing the run, and the git diff of the resulting JSON"
+                   width="900" height="506" loading="lazy">
+              <figcaption>The CLI loop, closing on the <code>git diff</code> of the run file - the evidence, in git.</figcaption>
+            </figure>
+          </div>
+          <div class="tab-panel" id="panel-tui" role="tabpanel" aria-labelledby="tab-tui">
+            <h3 class="panel-title">TUI</h3>
+            <figure class="window">
+              <div class="window-bar"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><b>casemanager tui</b></div>
+              <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-tui.gif"
+                   alt="TUI demo: ticking run and case preconditions with Space, running the gated command step with r/y, and marking steps passed with p until the run completes"
+                   width="900" height="479" loading="lazy">
+              <figcaption>Tick preconditions with Space, run the gated command step with <code>r</code>/<code>y</code>, mark steps with <code>p</code> until the run completes.</figcaption>
+            </figure>
+            <figure class="window still">
+              <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-runs.png"
+                   alt="CaseManager TUI - test runs list" width="900" height="506" loading="lazy">
+              <figcaption>Test runs list in the TUI.</figcaption>
+            </figure>
+          </div>
+          <div class="tab-panel" id="panel-web" role="tabpanel" aria-labelledby="tab-web">
+            <h3 class="panel-title">Web UI</h3>
+            <figure class="window">
+              <div class="window-bar"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><b>127.0.0.1:3000</b></div>
+              <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-ui.png"
+                   alt="CaseManager web UI - run setup preconditions and cases" width="900" height="506" loading="lazy">
+              <figcaption><code>casemanager web</code>: run setup preconditions and cases in the browser, loopback only by default.</figcaption>
+            </figure>
+          </div>
+        </div>
+        <p class="after-tabs">Want a finished run before installing anything?
+          <a href="https://github.com/laway/CaseManager/tree/main/examples/demo-project">The bundled demo project</a>
+          carries a <a href="https://github.com/laway/CaseManager/blob/main/examples/demo-project/.casemanager/runs/2026-12-15t114845-302f2c.json">completed sample run</a>,
+          every case passed, including the command steps gated by preconditions.</p>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section aria-labelledby="what-you-get">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">What you get</p>
+          <h2 id="what-you-get">Small tool, honest records</h2>
+        </div>
+        <ul class="cards">
+          <li>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+            <h3>Committable JSON storage</h3>
+            <p>Cases and runs as plain files in your repo; git history of the
+              files is the evidence history.</p>
+          </li>
+          <li>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
+            <h3>Precondition checklists</h3>
+            <p>Run-level and per-case setup items ticked off per run. Command
+              steps refuse to run until they are checked.</p>
+          </li>
+          <li>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="3.5"/></svg>
+            <h3>One core, four front-ends</h3>
+            <p>TUI, web UI, scriptable CLI and MCP server. Statuses derive from
+              stored step results, so the summary can never disagree with the
+              details.</p>
+          </li>
+          <li>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9v4l2.5 2M9 3h6"/></svg>
+            <h3>Runs snapshot their cases</h3>
+            <p>Editing a case later never rewrites what a past run actually
+              tested.</p>
+          </li>
+          <li>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M13.5 6l-3 12"/></svg>
+            <h3>CLI for scripts and CI</h3>
+            <p>Every operation has <code>--json</code> output; <code>execute</code>
+              exits 2 when a step command fails, so pipelines can gate on it.</p>
+          </li>
+          <li>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V6a5 5 0 0 1 10 0v2"/><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 13v3"/></svg>
+            <h3>15 MCP tools</h3>
+            <p>Create cases and runs, check preconditions, execute confirmed
+              commands, record results - and get notified when a run
+              completes.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Comparison -->
+    <section class="band" aria-labelledby="compare">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Why in the repo</p>
+          <h2 id="compare">Where your test record usually lives</h2>
+        </div>
+        <div class="table-wrap" tabindex="0" role="region" aria-labelledby="compare">
+          <table class="compare">
+            <thead>
+              <tr>
+                <th scope="col"><span class="sr-only">Question</span></th>
+                <th scope="col" class="us">CaseManager</th>
+                <th scope="col">Wiki page</th>
+                <th scope="col">Spreadsheet</th>
+                <th scope="col">Hosted test tool</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Reviewed in the same pull request as the code</th>
+                <td class="us"><span class="yes">Yes</span></td>
+                <td>No</td><td>No</td><td>No</td>
+              </tr>
+              <tr>
+                <th scope="row">Command output stored with the step</th>
+                <td class="us"><span class="yes">Captured</span></td>
+                <td>Pasted by hand</td><td>Pasted by hand</td><td>Depends on the tool</td>
+              </tr>
+              <tr>
+                <th scope="row">Your coding agent can drive it</th>
+                <td class="us"><span class="yes">MCP, built in</span></td>
+                <td>Rarely</td><td>Rarely</td><td>Through its API, if any</td>
+              </tr>
+              <tr>
+                <th scope="row">Server, account or seat to manage</th>
+                <td class="us"><span class="yes">None</span></td>
+                <td>Account</td><td>None</td><td>Account and seats</td>
+              </tr>
+              <tr>
+                <th scope="row">Past results stay as they were tested</th>
+                <td class="us"><span class="yes">Runs snapshot cases</span></td>
+                <td>Overwritten</td><td>Overwritten</td><td>Usually</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">If your cases fit on a page each, they probably belong in the repo.
+          If you need dashboards across hundreds of testers, a hosted tool is the better fit.</p>
+      </div>
+    </section>
+
+    <!-- Install + MCP -->
     <section aria-labelledby="try-it">
-      <h2 id="try-it">Try it in one command</h2>
-      <pre><code>npm install -g @alexlaway/casemanager
-casemanager init</code></pre>
-      <p>Prefer no install? <code>npx @alexlaway/casemanager --help</code> runs it
-        on demand. Then open the same files in the TUI or the browser:</p>
-      <pre><code>casemanager tui        # or: casemanager web</code></pre>
-      <p>Commit <code>.casemanager/</code> and your test evidence travels with the code.</p>
-    </section>
-
-    <section aria-labelledby="for-agents">
-      <h2 id="for-agents">Give your coding agent the test record</h2>
-      <p>Register the MCP server once, globally, with no <code>--project</code> -
-        it finds the project from the folder your agent launches it in, and one
-        registration serves every project:</p>
-      <pre><code>{
-  "mcpServers": {
-    "casemanager": {
-      "command": "casemanager-mcp",
+      <div class="wrap two-col">
+        <div>
+          <p class="eyebrow">Try it in one command</p>
+          <h2 id="try-it">Install</h2>
+          <div class="term" data-copy-from="code">
+            <div class="term-title"><span>shell</span></div>
+            <pre><code>npm install -g @alexlaway/casemanager
+casemanager init
+casemanager tui        <span class="c"># or: casemanager web</span></code></pre>
+          </div>
+          <p>Prefer no install? <code>npx @alexlaway/casemanager --help</code>
+            runs it on demand. Commit <code>.casemanager/</code> and your test
+            evidence travels with the code.</p>
+        </div>
+        <div>
+          <p class="eyebrow">Give your coding agent the test record</p>
+          <h2 id="for-agents">Register the MCP server</h2>
+          <div class="term" data-copy-from="code">
+            <div class="term-title"><span>mcp config</span></div>
+            <pre><code>{
+  <span class="k">"mcpServers"</span>: {
+    <span class="k">"casemanager"</span>: {
+      <span class="k">"command"</span>: <span class="s">"casemanager-mcp"</span>,
       "args": []
     }
   }
 }</code></pre>
-      <p>On Windows the binary needs a <code>cmd /c</code> wrapper - the
-        <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">tutorial</a>
-        has the per-client forms. The agent gets 15 tools to create cases and
-        runs, check preconditions, execute confirmed commands, and record
-        results - and a notification when a run completes.</p>
+          </div>
+          <p>Once, globally, with no <code>--project</code> - it finds the
+            project from the folder your agent launches it in, so one
+            registration serves every project. On Windows the binary needs a
+            <code>cmd /c</code> wrapper - the
+            <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">tutorial</a>
+            has the per-client forms.</p>
+        </div>
+      </div>
     </section>
 
-    <section aria-labelledby="what-you-get">
-      <h2 id="what-you-get">What you get</h2>
-      <ul>
-        <li><strong>Committable JSON storage</strong> - cases and runs as plain
-          files in your repo; git history of the files is the evidence history.</li>
-        <li><strong>Precondition checklists</strong> - run-level and per-case
-          setup items ticked off per run. Command steps refuse to run until
-          they are checked; the captured output is stored with exit code and
-          duration, and never auto-marks a step.</li>
-        <li><strong>One core, four front-ends</strong> - a full-screen TUI, a
-          web UI, a scriptable CLI, and an MCP server all operate on the same
-          files the same way. Statuses derive from stored step results, so the
-          summary can never disagree with the details.</li>
-        <li><strong>Runs snapshot their cases</strong> - editing a case later
-          never rewrites what a past run actually tested.</li>
-        <li><strong>Nothing to migrate or host</strong> - if your cases fit on
-          a page each, they probably belong in the repo.</li>
-      </ul>
+    <!-- FAQ -->
+    <section class="band" aria-labelledby="faq">
+      <div class="wrap faq-wrap">
+        <div class="section-head">
+          <p class="eyebrow">FAQ</p>
+          <h2 id="faq">Questions people ask first</h2>
+        </div>
+        <div class="faq">
+          <details>
+            <summary>Will the agent run commands without asking?</summary>
+            <p>No. A command step runs only after explicit confirmation and only once every
+              run-level and case precondition is checked. The MCP server always requires
+              confirmation; the CLI and TUI ask by default (<code>confirmCommands</code> in
+              <code>config.json</code>).</p>
+          </details>
+          <details>
+            <summary>Does the command output decide pass or fail?</summary>
+            <p>Never. Output, exit code and duration are stored as evidence; a person or
+              agent marks the step. The CLI can mark it in the same call with
+              <code>--mark passed</code>, but that is an explicit choice, not an inference.</p>
+          </details>
+          <details>
+            <summary>Which agents does it work with?</summary>
+            <p>Any MCP client. The server exposes 15 tools over stdio and sends a
+              <code>casemanager/run_completed</code> notification when a run finishes; whether
+              your client shows that to the model depends on the client. The
+              <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">tutorial</a>
+              has per-client config.</p>
+          </details>
+          <details>
+            <summary>Is the web UI exposed to my network?</summary>
+            <p>No. <code>casemanager web</code> binds <code>127.0.0.1</code> by default, because
+              command steps execute shell commands from the case files. <code>--host</code>
+              changes that only when you ask for it.</p>
+          </details>
+          <details>
+            <summary>Can the TUI, CLI and agent edit the same run at once?</summary>
+            <p>Yes. Run saves are serialized with a short-lived file lock, and the TUI and web
+              UI reload live when another process changes the files.</p>
+          </details>
+          <details>
+            <summary>What does it need?</summary>
+            <p>Node 22 or newer. No server, no account, no database - one
+              <code>.casemanager/</code> folder in your project.</p>
+          </details>
+        </div>
+      </div>
     </section>
 
-    <section aria-labelledby="screenshots">
-      <h2 id="screenshots">Screenshots</h2>
-      <figure>
-        <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-runs.png"
-             alt="CaseManager TUI - test runs list" width="900" height="506" loading="lazy">
-        <figcaption>Test runs list in the TUI.</figcaption>
-      </figure>
-      <figure>
-        <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-ui.png"
-             alt="CaseManager web UI - run setup preconditions and cases" width="900" height="506" loading="lazy">
-        <figcaption>The web UI: run setup preconditions and cases in the browser.</figcaption>
-      </figure>
+    <!-- Closing -->
+    <section class="closing" aria-labelledby="start">
+      <div class="wrap">
+        <h2 id="start">Put your test record in the repo.</h2>
+        <p class="section-lede">Two commands to start. Your next pull request carries its own evidence.</p>
+        <div class="cta-row center">
+          <a class="btn btn-primary" href="https://github.com/laway/CaseManager/blob/main/tutorial.md">Read the tutorial <span aria-hidden="true">&rarr;</span></a>
+          <a class="btn btn-ghost" href="https://www.npmjs.com/package/@alexlaway/casemanager">npm package</a>
+        </div>
+      </div>
     </section>
   </main>
 
   <footer>
-    <p>MIT licensed.
-      <a href="https://github.com/laway/CaseManager">github.com/laway/CaseManager</a> -
-      <a href="https://www.npmjs.com/package/@alexlaway/casemanager">@alexlaway/casemanager on npm</a> -
-      <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">tutorial</a></p>
+    <div class="wrap footer-inner">
+      <p><span class="brand-mark" aria-hidden="true">[x]</span> casemanager - MIT licensed.</p>
+      <p>
+        <a href="https://github.com/laway/CaseManager">github.com/laway/CaseManager</a> &middot;
+        <a href="https://www.npmjs.com/package/@alexlaway/casemanager">@alexlaway/casemanager on npm</a> &middot;
+        <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">tutorial</a>
+      </p>
+    </div>
   </footer>
 </body>
 </html>
