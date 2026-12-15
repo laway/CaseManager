@@ -13,7 +13,7 @@ npm install -g @alexlaway/casemanager
 casemanager --version
 ```
 
-Expected: prints `0.1.0`. Requires Node >= 22 (`node --version` to check). No-install alternative: run commands on demand with `npx @alexlaway/casemanager <command>` instead of `casemanager` below - but prefer the global install if an agent will use the MCP server (Step 7). Later, `casemanager check-update` tells you whether a newer version is on npm and prints the upgrade command (the TUI also shows a passive notice in its top bar; checks are cached daily and never install anything automatically).
+Expected: prints the installed version (e.g. `0.4.0`). Requires Node >= 22 (`node --version` to check). No-install alternative: run commands on demand with `npx @alexlaway/casemanager <command>` instead of `casemanager` below - but prefer the global install if an agent will use the MCP server (Step 7). Later, `casemanager check-update` tells you whether a newer version is on npm and prints the upgrade command (the TUI also shows a passive notice in its top bar; checks are cached daily and never install anything automatically).
 
 Developing the tool itself instead? Clone the repo and use `npm install && npm run build && npm link` - same commands afterwards.
 
@@ -63,7 +63,7 @@ Open `.casemanager\config.json` and change only if needed - defaults are fine:
 
 `confirmCommands: false` stops the CLI/TUI asking before each command (MCP still requires explicit confirmation).
 
-Optional TUI display keys (absent = defaults): `"tuiTheme": "dark"` (also `light`, `high-contrast`, `colourblind-safe`, `solarized-dark`, `solarized-light`, `nord`, `dracula`, `catppuccin`; the `CASEMANAGER_TUI_THEME` env var and `casemanager tui --theme <name>` override it, and `t` cycles themes live in the TUI), `"tuiWrap": false` (start detail screens with long expected/action text wrapped instead of truncated; `w` toggles), `"tuiCompact": true/false` (force compact layout on/off; absent = auto by terminal size, `c` cycles in the TUI).
+Optional TUI display keys (absent = defaults): `"tuiTheme": "dark"` (also `light`, `high-contrast`, `colourblind-safe`, `solarized-dark`, `solarized-light`, `nord`, `dracula`, `catppuccin`; the `CASEMANAGER_TUI_THEME` env var and `casemanager tui --theme <name>` override it, `t` cycles themes live in the TUI, and a theme picked with `t` (or the web UI picker) is saved back to `tuiTheme` here so the next run starts in it), `"tuiWrap": false` (start detail screens with long expected/action text wrapped instead of truncated; `w` toggles), `"tuiCompact": true/false` (force compact layout on/off; absent = auto by terminal size, `c` cycles in the TUI).
 
 ### Step 5. Verify the setup
 
@@ -83,9 +83,9 @@ git commit -m "Add CaseManager test cases"
 
 From now on cases and runs are ordinary committed JSON files. Nothing else needs installing inside the project.
 
-### Step 7. (Optional, for AI agents) Register the MCP server for this project
+### Step 7. (Optional, for AI agents) Register the MCP server - per project, or once globally
 
-Only needed if you want an MCP-capable agent to operate this project. The `--project` path must be absolute and point at this project.
+Only needed if you want an MCP-capable agent to operate this project. You can register it per project with an explicit `--project` (absolute path, as in the examples below), or register it once globally without `--project`: put the same entry in your client's user-level config and drop the `args` (an empty `"args": []` works too). Without `--project` the server infers the project by walking up from the working directory it is launched in, so one global registration serves every project - handy if you work in several. In a folder that is not initialized yet it stays running instead of failing to start: tool calls report `casemanager init` until you run that there, then they start working with no restart. An explicit `--project` still fails fast if its path is wrong.
 
 Generic client config:
 
@@ -119,7 +119,7 @@ OpenCode (`opencode.json` in the project root, current `mcp.servers` format):
 
 The `cmd /c` wrapper is needed on Windows because the globally installed `casemanager-mcp` is a `.cmd` shim; on macOS/Linux use `["casemanager-mcp", "--project", "..."]` directly. (The older flat `"mcp": { "casemanager": ... }` form is deprecated in OpenCode v2 - use the nested `servers` form above.)
 
-Verify in your MCP client: the `casemanager` server connects and lists 15 tools (`list_cases`, `create_run`, `run_step_command`, `set_precondition_checked`, ...). From a terminal, `opencode mcp list` should show `casemanager connected`. If the agent reports an empty project, its `--project` path is wrong. While connected, the server also sends a `casemanager/run_completed` notification when a run completes by any route (its own tools, the CLI, or the TUI) - whether your client surfaces that to the model automatically depends on the client.
+Verify in your MCP client: the `casemanager` server connects and lists 15 tools (`list_cases`, `create_run`, `run_step_command`, `set_precondition_checked`, ...). From a terminal, `opencode mcp list` should show `casemanager connected`. If the agent reports an empty project, check its `--project` path (per-project registration), or - for a global registration without `--project` - that the agent launched the server from inside an initialized project folder. While connected, the server also sends a `casemanager/run_completed` notification when a run completes by any route (its own tools, the CLI, or the TUI) - whether your client surfaces that to the model automatically depends on the client.
 
 **Setup is done.** The rest is the everyday loop.
 
@@ -202,7 +202,7 @@ casemanager run show <runId>
 casemanager summary
 ```
 
-Expected: `[PASS]` tags per case and `Status: completed` with matching counts. Add `--json` to either command when a script or agent needs the data. To wait for a run being completed elsewhere (another terminal, the TUI, an agent), use `casemanager watch <runId>` - it blocks until the run completes, prints the summary as JSON, and exits 0 (`--timeout <seconds>` gives up with exit code 2). For statistics across runs - totals by status, case/step counts with pass rates over terminal results, and per-case tallies with a flaky flag when a case both passed and failed - use `casemanager run stats`. `--since <sha>` limits it to runs created at/after that commit (the run's recorded base commit is that commit or a descendant of it in git history; excluded runs are counted by reason), and `--json` gives the same data to scripts and agents (MCP tool `get_run_statistics`).
+Expected: `[PASS]` tags per case and `Status: completed` with matching counts. While a run is still in progress, `run show` and `run list` also show step-level progress next to the case counts - a text bar plus the terminal-step fraction (e.g. `60% - 9/15 steps`) - so a case that is nearly done no longer reads as untouched; completed runs omit the bar. The TUI runs list and run header show the same step progress. Add `--json` to either command when a script or agent needs the data. To wait for a run being completed elsewhere (another terminal, the TUI, an agent), use `casemanager watch <runId>` - it blocks until the run completes, prints the summary as JSON, and exits 0 (`--timeout <seconds>` gives up with exit code 2). For statistics across runs - totals by status, case/step counts with pass rates over terminal results, and per-case tallies with a flaky flag when a case both passed and failed - use `casemanager run stats`. `--since <sha>` limits it to runs created at/after that commit (the run's recorded base commit is that commit or a descendant of it in git history; excluded runs are counted by reason), and `--json` gives the same data to scripts and agents (MCP tool `get_run_statistics`).
 
 ### Step 13. (Alternative) Drive the same loop in the TUI
 
