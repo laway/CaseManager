@@ -48,6 +48,11 @@ const DARK_STATUSES: Record<Status, string> = {
 export const THEMES: Record<TuiThemeName, TuiTheme> = {
   dark: {
     name: 'dark',
+    // Explicit like every other theme: with no foreground/background the TUI
+    // inherits the terminal defaults, which are black-on-dark (unreadable)
+    // on some terminals (e.g. Bazzite) - body text must not depend on them.
+    background: '#161616',
+    foreground: '#e8e8e8',
     heading: 'cyan',
     selection: 'cyan',
     border: 'blue',
