@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { CaseManager, deriveCaseStatus, summarizeRun } from '../core/manager.js';
 import type { TestRun } from '../core/types.js';
+import { getCurrentVersion } from '../core/update.js';
 
 function textResult(data: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
@@ -60,7 +61,7 @@ export function createMcpServer(managerOrResolve: CaseManager | (() => CaseManag
     // re-resolve and report the missing .casemanager/config.json.
     initialManager = undefined;
   }
-  const server = new McpServer({ name: 'casemanager', version: '0.1.0' });
+  const server = new McpServer({ name: 'casemanager', version: getCurrentVersion() });
   const scope = initialManager
     ? `All tools operate on the single CaseManager project at ${initialManager.projectRoot} (its .casemanager folder).`
     : `All tools operate on the CaseManager project found walking up from ${resolve(process.cwd())} (its .casemanager folder). No .casemanager/config.json exists there yet - tool calls fail until that project runs "casemanager init".`;

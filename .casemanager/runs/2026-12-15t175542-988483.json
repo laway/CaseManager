@@ -1,0 +1,331 @@
+{
+  "schemaVersion": 1,
+  "id": "2026-12-15t175542-988483",
+  "title": "Pitch Phase 2 happy flow",
+  "status": "in-progress",
+  "createdAt": "2026-12-15T17:55:42.671Z",
+  "finishedAt": null,
+  "baseCommit": "5860966",
+  "cases": [
+    {
+      "caseId": "pitch2-registry-identity",
+      "titleSnapshot": "Pitch Phase 2: 0.5.1 registry identity in package and server.json",
+      "suite": "pitch-phase-2",
+      "tags": [
+        "happy-flow",
+        "automatic"
+      ],
+      "preconditions": [
+        {
+          "id": "p1",
+          "text": "Node.js is on PATH"
+        },
+        {
+          "id": "p2",
+          "text": "Working directory is the CaseManager repo root"
+        }
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Run the identity assertion across package.json and server.json",
+          "expected": "Output starts 'identity OK 0.5.1 io.github.laway/casemanager desc=' and the desc length is <= 100",
+          "command": "node -e \"const p=require('./package.json'),s=require('./server.json'); if(p.version!=='0.5.1')throw new Error('package version '+p.version); if(p.mcpName!==s.name)throw new Error('mcpName mismatch'); if(s.version!==p.version)throw new Error('server.json version mismatch'); if(s.description.length>100)throw new Error('description too long'); console.log('identity OK '+p.version+' '+p.mcpName+' desc='+s.description.length)\""
+        },
+        {
+          "id": "s2",
+          "action": "Confirm the built MCP server takes its version from the package",
+          "expected": "version-from-package",
+          "command": "node -e \"const fs=require('fs'); const s=fs.readFileSync('dist/mcp/server.js','utf8'); console.log(s.includes('getCurrentVersion()')?'version-from-package':'HARDCODED')\""
+        }
+      ]
+    },
+    {
+      "caseId": "pitch2-published-listings-state",
+      "titleSnapshot": "Pitch Phase 2: npm and Official Registry show 0.5.1 live",
+      "suite": "pitch-phase-2",
+      "tags": [
+        "happy-flow",
+        "automatic"
+      ],
+      "preconditions": [
+        {
+          "id": "p1",
+          "text": "Network access to registry.npmjs.org and registry.modelcontextprotocol.io"
+        }
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Fetch the published npm package metadata",
+          "expected": "0.5.1 io.github.laway/casemanager",
+          "command": "node -e \"fetch('https://registry.npmjs.org/@alexlaway%2fcasemanager/latest').then(r=>r.json()).then(j=>{console.log(j.version+' '+j.mcpName); if(j.version!=='0.5.1')process.exit(1); if(j.mcpName!=='io.github.laway/casemanager')process.exit(1)})\""
+        },
+        {
+          "id": "s2",
+          "action": "Fetch the Official MCP Registry entry",
+          "expected": "Exactly the io.github.laway/casemanager entry at 0.5.1 in the first 400 chars of JSON",
+          "command": "node -e \"fetch('https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.laway%2Fcasemanager').then(r=>r.json()).then(j=>{console.log(JSON.stringify(j).slice(0,400))})\""
+        }
+      ]
+    },
+    {
+      "caseId": "pitch2-packaging-artefacts",
+      "titleSnapshot": "Pitch Phase 2: MCPB manifest and Dockerfile are present and well-formed",
+      "suite": "pitch-phase-2",
+      "tags": [
+        "happy-flow",
+        "automatic"
+      ],
+      "preconditions": [
+        {
+          "id": "p1",
+          "text": "Node.js is on PATH"
+        },
+        {
+          "id": "p2",
+          "text": "The MCPB bundle was built locally at the repo root (casemanager-0.5.1.mcpb, gitignored - see checks.md T5)"
+        }
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Read the MCPB bundle manifest",
+          "expected": "casemanager 0.5.1 dist/mcp/server.js true",
+          "command": "node -e \"const m=require('./packaging/mcpb/manifest.json'); console.log(m.name+' '+m.version+' '+m.server.entry_point+' '+m.tools_generated)\""
+        },
+        {
+          "id": "s2",
+          "action": "Check the Dockerfile contract lines",
+          "expected": "dockerfile OK",
+          "command": "node -e \"const s=require('fs').readFileSync('Dockerfile','utf8'); const ok=['node:22-bookworm-slim','ENTRYPOINT','--project','/project'].every(x=>s.includes(x)); console.log(ok?'dockerfile OK':'MISSING LINES'); if(!ok)process.exit(1)\""
+        },
+        {
+          "id": "s3",
+          "action": "Confirm the built MCPB bundle file exists locally",
+          "expected": "bundle bytes=<positive number>",
+          "command": "node -e \"const fs=require('fs'); const st=fs.statSync('casemanager-0.5.1.mcpb'); console.log('bundle bytes='+st.size); if(st.size<=0)process.exit(1)\""
+        }
+      ]
+    },
+    {
+      "caseId": "pitch2-public-listings-manual",
+      "titleSnapshot": "Pitch Phase 2: public listing pages show the right server (manual)",
+      "suite": "pitch-phase-2",
+      "tags": [
+        "happy-flow",
+        "manual"
+      ],
+      "preconditions": [
+        {
+          "id": "p1",
+          "text": "Browser available"
+        },
+        {
+          "id": "p2",
+          "text": "No account sign-in is needed for these pages"
+        }
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Open https://www.npmjs.com/package/@alexlaway/casemanager",
+          "expected": "Version 0.5.1 is the latest published version"
+        },
+        {
+          "id": "s2",
+          "action": "Open https://glama.ai/mcp/servers/laway/CaseManager",
+          "expected": "Listing is claimed by its maintainer, shows version 0.5.1, 15 tools, and the score badge (maintenance B)"
+        },
+        {
+          "id": "s3",
+          "action": "Open https://laway.github.io/CaseManager/",
+          "expected": "The landing page loads and shows the MCP install snippet the listings link to"
+        }
+      ]
+    },
+    {
+      "caseId": "pitch2-pending-submissions-manual",
+      "titleSnapshot": "Pitch Phase 2: pending submissions read as pending, blocked ones as blocked (manual)",
+      "suite": "pitch-phase-2",
+      "tags": [
+        "happy-flow",
+        "manual"
+      ],
+      "preconditions": [
+        {
+          "id": "p1",
+          "text": "Browser available"
+        }
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Open https://github.com/punkpeye/awesome-mcp-servers/pull/23218",
+          "expected": "PR is open with a one-line README addition carrying the Glama badge; it is not merged yet"
+        },
+        {
+          "id": "s2",
+          "action": "Open https://github.com/github/github-mcp-server/discussions/1257 and find the casemanager onboarding comment",
+          "expected": "Comment with io.github.laway/casemanager at 0.5.1 is present; no GitHub MCP Registry listing is claimed live yet"
+        },
+        {
+          "id": "s3",
+          "action": "Read the Submissions ledger in docs/pitch/phase-2/progress.md",
+          "expected": "Smithery reads blocked (service shut down 2026-10-31) and Docker MCP Catalog reads skipped by owner decision - neither is claimed live anywhere"
+        }
+      ]
+    }
+  ],
+  "executions": {
+    "pitch2-registry-identity": {
+      "note": "All automatic steps matched expected output",
+      "executor": "opencode",
+      "steps": {
+        "s1": {
+          "status": "passed",
+          "note": "exit=0 output=identity OK 0.5.1 io.github.laway/casemanager desc=84",
+          "updatedAt": "2026-12-15T17:55:44.720Z",
+          "commandRun": {
+            "command": "node -e \"const p=require('./package.json'),s=require('./server.json'); if(p.version!=='0.5.1')throw new Error('package version '+p.version); if(p.mcpName!==s.name)throw new Error('mcpName mismatch'); if(s.version!==p.version)throw new Error('server.json version mismatch'); if(s.description.length>100)throw new Error('description too long'); console.log('identity OK '+p.version+' '+p.mcpName+' desc='+s.description.length)\"",
+            "exitCode": 0,
+            "durationMs": 87,
+            "timedOut": false,
+            "outputTruncated": false,
+            "output": "identity OK 0.5.1 io.github.laway/casemanager desc=84\n",
+            "confirmed": true,
+            "ranAt": "2026-12-15T17:55:43.410Z"
+          }
+        },
+        "s2": {
+          "status": "passed",
+          "note": "exit=0 output=version-from-package",
+          "updatedAt": "2026-12-15T17:55:44.721Z",
+          "commandRun": {
+            "command": "node -e \"const fs=require('fs'); const s=fs.readFileSync('dist/mcp/server.js','utf8'); console.log(s.includes('getCurrentVersion()')?'version-from-package':'HARDCODED')\"",
+            "exitCode": 0,
+            "durationMs": 94,
+            "timedOut": false,
+            "outputTruncated": false,
+            "output": "version-from-package\n",
+            "confirmed": true,
+            "ranAt": "2026-12-15T17:55:44.346Z"
+          }
+        }
+      },
+      "preconditions": {
+        "p1": {
+          "checkedBy": "opencode",
+          "checkedAt": "2026-12-15T17:55:42.899Z"
+        },
+        "p2": {
+          "checkedBy": "opencode",
+          "checkedAt": "2026-12-15T17:55:43.153Z"
+        }
+      }
+    },
+    "pitch2-published-listings-state": {
+      "note": "All automatic steps matched expected output",
+      "executor": "opencode",
+      "steps": {
+        "s1": {
+          "status": "passed",
+          "note": "exit=0 output=0.5.1 io.github.laway/casemanager",
+          "updatedAt": "2026-12-15T17:55:47.233Z",
+          "commandRun": {
+            "command": "node -e \"fetch('https://registry.npmjs.org/@alexlaway%2fcasemanager/latest').then(r=>r.json()).then(j=>{console.log(j.version+' '+j.mcpName); if(j.version!=='0.5.1')process.exit(1); if(j.mcpName!=='io.github.laway/casemanager')process.exit(1)})\"",
+            "exitCode": 0,
+            "durationMs": 568,
+            "timedOut": false,
+            "outputTruncated": false,
+            "output": "0.5.1 io.github.laway/casemanager\n",
+            "confirmed": true,
+            "ranAt": "2026-12-15T17:55:45.629Z"
+          }
+        },
+        "s2": {
+          "status": "passed",
+          "note": "exit=0 output={\"servers\":[{\"server\":{\"$schema\":\"https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json\",\"name\":\"io.github.laway/casemanager\",\"description\":\"Agent-driven test cases and runs as ",
+          "updatedAt": "2026-12-15T17:55:47.233Z",
+          "commandRun": {
+            "command": "node -e \"fetch('https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.laway%2Fcasemanager').then(r=>r.json()).then(j=>{console.log(JSON.stringify(j).slice(0,400))})\"",
+            "exitCode": 0,
+            "durationMs": 883,
+            "timedOut": false,
+            "outputTruncated": false,
+            "output": "{\"servers\":[{\"server\":{\"$schema\":\"https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json\",\"name\":\"io.github.laway/casemanager\",\"description\":\"Agent-driven test cases and runs as committable JSON in your repo - evidence in git.\",\"title\":\"CaseManager\",\"repository\":{\"url\":\"https://github.com/laway/CaseManager\",\"source\":\"github\"},\"version\":\"0.5.1\",\"websiteUrl\":\"https://laway.gith\n",
+            "confirmed": true,
+            "ranAt": "2026-12-15T17:55:46.860Z"
+          }
+        }
+      },
+      "preconditions": {
+        "p1": {
+          "checkedBy": "opencode",
+          "checkedAt": "2026-12-15T17:55:44.895Z"
+        }
+      }
+    },
+    "pitch2-packaging-artefacts": {
+      "note": "All automatic steps matched expected output",
+      "executor": "opencode",
+      "steps": {
+        "s1": {
+          "status": "passed",
+          "note": "exit=0 output=casemanager 0.5.1 dist/mcp/server.js true",
+          "updatedAt": "2026-12-15T17:55:49.104Z",
+          "commandRun": {
+            "command": "node -e \"const m=require('./packaging/mcpb/manifest.json'); console.log(m.name+' '+m.version+' '+m.server.entry_point+' '+m.tools_generated)\"",
+            "exitCode": 0,
+            "durationMs": 110,
+            "timedOut": false,
+            "outputTruncated": false,
+            "output": "casemanager 0.5.1 dist/mcp/server.js true\n",
+            "confirmed": true,
+            "ranAt": "2026-12-15T17:55:47.884Z"
+          }
+        },
+        "s2": {
+          "status": "passed",
+          "note": "exit=0 output=dockerfile OK",
+          "updatedAt": "2026-12-15T17:55:49.104Z",
+          "commandRun": {
+            "command": "node -e \"const s=require('fs').readFileSync('Dockerfile','utf8'); const ok=['node:22-bookworm-slim','ENTRYPOINT','--project','/project'].every(x=>s.includes(x)); console.log(ok?'dockerfile OK':'MISSING LINES'); if(!ok)process.exit(1)\"",
+            "exitCode": 0,
+            "durationMs": 75,
+            "timedOut": false,
+            "outputTruncated": false,
+            "output": "dockerfile OK\n",
+            "confirmed": true,
+            "ranAt": "2026-12-15T17:55:48.336Z"
+          }
+        },
+        "s3": {
+          "status": "passed",
+          "note": "exit=0 output=bundle bytes=5188215",
+          "updatedAt": "2026-12-15T17:55:49.104Z",
+          "commandRun": {
+            "command": "node -e \"const fs=require('fs'); const st=fs.statSync('casemanager-0.5.1.mcpb'); console.log('bundle bytes='+st.size); if(st.size<=0)process.exit(1)\"",
+            "exitCode": 0,
+            "durationMs": 73,
+            "timedOut": false,
+            "outputTruncated": false,
+            "output": "bundle bytes=5188215\n",
+            "confirmed": true,
+            "ranAt": "2026-12-15T17:55:48.752Z"
+          }
+        }
+      },
+      "preconditions": {
+        "p1": {
+          "checkedBy": "opencode",
+          "checkedAt": "2026-12-15T17:55:47.419Z"
+        },
+        "p2": {
+          "checkedBy": "opencode",
+          "checkedAt": "2026-12-15T17:55:47.583Z"
+        }
+      }
+    }
+  }
+}

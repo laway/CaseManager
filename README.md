@@ -2,7 +2,7 @@
 
 **Test cases and test runs as plain JSON files in your repo - browse, execute and mark them from a terminal TUI, a CLI, or an AI agent over MCP.**
 
-![Node >= 22](https://img.shields.io/badge/Node-%3E%3D22-339933) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
+![Node >= 22](https://img.shields.io/badge/Node-%3E%3D22-339933) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg) [![laway/CaseManager MCP server](https://glama.ai/mcp/servers/laway/CaseManager/badges/score.svg)](https://glama.ai/mcp/servers/laway/CaseManager)
 
 ![TUI demo: ticking run and case preconditions with Space, running the gated command step with r/y, and marking steps passed with p until the run completes](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-tui.gif)
 

@@ -1,0 +1,45 @@
+{
+  "manifest_version": "0.3",
+  "name": "casemanager",
+  "display_name": "CaseManager",
+  "version": "0.5.1",
+  "description": "Agent-driven test cases and runs as committable JSON in your repo - evidence in git.",
+  "author": {
+    "name": "alexlaway",
+    "url": "https://github.com/laway"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/laway/CaseManager"
+  },
+  "homepage": "https://laway.github.io/CaseManager/",
+  "server": {
+    "type": "node",
+    "entry_point": "dist/mcp/server.js",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/dist/mcp/server.js",
+        "--project",
+        "${user_config.project_path}"
+      ]
+    }
+  },
+  "tools_generated": true,
+  "keywords": ["test-cases", "test-runs", "mcp", "ai-agent", "qa", "testing"],
+  "license": "MIT",
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=22.0.0"
+    }
+  },
+  "user_config": {
+    "project_path": {
+      "type": "directory",
+      "title": "Project path",
+      "description": "Folder of the project CaseManager operates on. It must already be initialized (its .casemanager/config.json exists - run \"casemanager init\" there first).",
+      "required": true
+    }
+  }
+}

@@ -1,6 +1,7 @@
 {
   "name": "@alexlaway/casemanager",
-  "version": "0.5.0",
+  "version": "0.5.1",
+  "mcpName": "io.github.laway/casemanager",
   "description": "Console test case / test run manager: committable JSON storage, CLI, MCP server, TUI and web UI",
   "author": "alexlaway",
   "keywords": [

@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "id": "pitch2-packaging-artefacts",
+  "title": "Pitch Phase 2: MCPB manifest and Dockerfile are present and well-formed",
+  "suite": "pitch-phase-2",
+  "tags": [
+    "happy-flow",
+    "automatic"
+  ],
+  "preconditions": [
+    {
+      "id": "p1",
+      "text": "Node.js is on PATH"
+    },
+    {
+      "id": "p2",
+      "text": "The MCPB bundle was built locally at the repo root (casemanager-0.5.1.mcpb, gitignored - see checks.md T5)"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "action": "Read the MCPB bundle manifest",
+      "expected": "casemanager 0.5.1 dist/mcp/server.js true",
+      "command": "node -e \"const m=require('./packaging/mcpb/manifest.json'); console.log(m.name+' '+m.version+' '+m.server.entry_point+' '+m.tools_generated)\""
+    },
+    {
+      "id": "s2",
+      "action": "Check the Dockerfile contract lines",
+      "expected": "dockerfile OK",
+      "command": "node -e \"const s=require('fs').readFileSync('Dockerfile','utf8'); const ok=['node:22-bookworm-slim','ENTRYPOINT','--project','/project'].every(x=>s.includes(x)); console.log(ok?'dockerfile OK':'MISSING LINES'); if(!ok)process.exit(1)\""
+    },
+    {
+      "id": "s3",
+      "action": "Confirm the built MCPB bundle file exists locally",
+      "expected": "bundle bytes=<positive number>",
+      "command": "node -e \"const fs=require('fs'); const st=fs.statSync('casemanager-0.5.1.mcpb'); console.log('bundle bytes='+st.size); if(st.size<=0)process.exit(1)\""
+    }
+  ],
+  "createdAt": "2026-12-15T17:55:30.895Z",
+  "updatedAt": "2026-12-15T17:55:38.906Z"
+}

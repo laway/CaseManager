@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "pitch2-registry-identity",
+  "title": "Pitch Phase 2: 0.5.1 registry identity in package and server.json",
+  "suite": "pitch-phase-2",
+  "tags": [
+    "happy-flow",
+    "automatic"
+  ],
+  "preconditions": [
+    {
+      "id": "p1",
+      "text": "Node.js is on PATH"
+    },
+    {
+      "id": "p2",
+      "text": "Working directory is the CaseManager repo root"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "action": "Run the identity assertion across package.json and server.json",
+      "expected": "Output starts 'identity OK 0.5.1 io.github.laway/casemanager desc=' and the desc length is <= 100",
+      "command": "node -e \"const p=require('./package.json'),s=require('./server.json'); if(p.version!=='0.5.1')throw new Error('package version '+p.version); if(p.mcpName!==s.name)throw new Error('mcpName mismatch'); if(s.version!==p.version)throw new Error('server.json version mismatch'); if(s.description.length>100)throw new Error('description too long'); console.log('identity OK '+p.version+' '+p.mcpName+' desc='+s.description.length)\""
+    },
+    {
+      "id": "s2",
+      "action": "Confirm the built MCP server takes its version from the package",
+      "expected": "version-from-package",
+      "command": "node -e \"const fs=require('fs'); const s=fs.readFileSync('dist/mcp/server.js','utf8'); console.log(s.includes('getCurrentVersion()')?'version-from-package':'HARDCODED')\""
+    }
+  ],
+  "createdAt": "2026-12-15T17:55:30.885Z",
+  "updatedAt": "2026-12-15T17:55:30.885Z"
+}

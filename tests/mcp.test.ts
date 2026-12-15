@@ -108,6 +108,9 @@ test('MCP server over stdio: initialize, tools/list, and a full case-run-mark lo
       clientInfo: { name: 'casemanager-test', version: '0' },
     });
     assert.ok(initRes.result, 'initialize must return a result');
+    const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string };
+    const serverInfo = (initRes.result as { serverInfo?: { version?: string } }).serverInfo;
+    assert.equal(serverInfo?.version, pkg.version, 'initialize must report the package version, not a hard-coded one');
     client.notify('notifications/initialized');
 
     const listRes = await client.request('tools/list', {});

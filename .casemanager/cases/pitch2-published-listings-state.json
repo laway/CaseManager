@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "pitch2-published-listings-state",
+  "title": "Pitch Phase 2: npm and Official Registry show 0.5.1 live",
+  "suite": "pitch-phase-2",
+  "tags": [
+    "happy-flow",
+    "automatic"
+  ],
+  "preconditions": [
+    {
+      "id": "p1",
+      "text": "Network access to registry.npmjs.org and registry.modelcontextprotocol.io"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "action": "Fetch the published npm package metadata",
+      "expected": "0.5.1 io.github.laway/casemanager",
+      "command": "node -e \"fetch('https://registry.npmjs.org/@alexlaway%2fcasemanager/latest').then(r=>r.json()).then(j=>{console.log(j.version+' '+j.mcpName); if(j.version!=='0.5.1')process.exit(1); if(j.mcpName!=='io.github.laway/casemanager')process.exit(1)})\""
+    },
+    {
+      "id": "s2",
+      "action": "Fetch the Official MCP Registry entry",
+      "expected": "Exactly the io.github.laway/casemanager entry at 0.5.1 in the first 400 chars of JSON",
+      "command": "node -e \"fetch('https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.laway%2Fcasemanager').then(r=>r.json()).then(j=>{console.log(JSON.stringify(j).slice(0,400))})\""
+    }
+  ],
+  "createdAt": "2026-12-15T17:55:30.892Z",
+  "updatedAt": "2026-12-15T17:55:38.757Z"
+}

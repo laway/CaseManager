@@ -7,6 +7,7 @@
 | 1 | First submission - whole feature plan and phase list | [whole document](#whole-document) |
 | 2 | Separate landing-page website added to Phase 1 (T4) and the surface map | [Architecture](#architecture), [Phases](#phases), [Owner actions](#owner-actions) |
 | 3 | GATE 1 feedback round on this plan: all five blocks approved, marked green, no content change | [Goal](#goal), [Architecture](#architecture), [Phases](#phases), [Out of scope](#out-of-scope), [Owner actions](#owner-actions), [Recommendations](#recommendations) |
+| 4 | Feature closed by owner decision 2026-12-15: Phase 2 done, Phase 3 closed without posts, remaining phase gates waived, Phase 2 progress.md removed | [Phases](#phases) |
 
 > [!TIP]
 > **Green**: confirmed by you. Not changed unless a later comment asks for it.
@@ -47,9 +48,9 @@ Plain text: not read yet.
 ## Phases
 
 > [!TIP]
-> - **Phase 1 - Discoverability, demo and landing page** (`phase-1/plan.md`) - Status: not started. Fix the npm/GitHub landing metadata and the links that break on npm, commit a completed demo run as proof, add a short demo recording, and publish a one-page landing website (GitHub Pages; no framework, no custom domain). Shippable alone: a linked visitor lands on the website, can judge CaseManager in 30 seconds and try it in one command, even with no posts or listings yet. Dependencies: none.
-> - **Phase 2 - MCP registry listings** - Status: not started. List `casemanager-mcp` in the MCP registries agent users actually browse, each listing linking back to the website and the fixed npm/GitHub surfaces. Shippable alone: registries keep sending clicks after launch day, independent of any post. Dependencies: Phase 1 (listings must link to the live website, working metadata and the demo).
-> - **Phase 3 - Public launch posts** - Status: not started. Owner posts, in sequence, to Hacker News, Reddit QA/agent communities, dev.to and LinkedIn, linking to Phase 2 listings; feedback triaged into issues and `docs/LESSONS.md`. Shippable alone: it is the launch event the earlier phases exist to convert. Dependencies: Phases 1 and 2.
+> - **Phase 1 - Discoverability, demo and landing page** (`phase-1/plan.md`) - Status: done 2026-12-15. Fix the npm/GitHub landing metadata and the links that break on npm, commit a completed demo run as proof, add a short demo recording, and publish a one-page landing website (GitHub Pages; no framework, no custom domain). Shippable alone: a linked visitor lands on the website, can judge CaseManager in 30 seconds and try it in one command, even with no posts or listings yet. Dependencies: none.
+> - **Phase 2 - MCP registry listings** - Status: done 2026-12-15, feature closed by owner (remaining gates waived). List `casemanager-mcp` in the MCP registries agent users actually browse, each listing linking back to the website and the fixed npm/GitHub surfaces. Shippable alone: registries keep sending clicks after launch day, independent of any post. Dependencies: Phase 1 (listings must link to the live website, working metadata and the demo). Outcome: Official Registry and Glama live at 0.5.1, awesome-list PR and GitHub onboarding pending volunteer/manual review, Smithery blocked (service shut down 2026-10-31) and Docker Catalog submission skipped by owner. Phase 2 artefacts removed at close (in git history).
+> - **Phase 3 - Public launch posts** - Status: closed 2026-12-15 by owner decision, no posts made - see how the Phase 2 listings land first. Owner posts, in sequence, to Hacker News, Reddit QA/agent communities, dev.to and LinkedIn, linking to Phase 2 listings; feedback triaged into issues and `docs/LESSONS.md`. Shippable alone: it is the launch event the earlier phases exist to convert. Dependencies: Phases 1 and 2.
 
 ## Out of scope
 

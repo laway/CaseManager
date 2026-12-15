@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.laway/casemanager",
+  "title": "CaseManager",
+  "description": "Agent-driven test cases and runs as committable JSON in your repo - evidence in git.",
+  "repository": {
+    "url": "https://github.com/laway/CaseManager",
+    "source": "github"
+  },
+  "websiteUrl": "https://laway.github.io/CaseManager/",
+  "version": "0.5.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@alexlaway/casemanager",
+      "version": "0.5.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

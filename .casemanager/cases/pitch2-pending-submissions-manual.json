@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "pitch2-pending-submissions-manual",
+  "title": "Pitch Phase 2: pending submissions read as pending, blocked ones as blocked (manual)",
+  "suite": "pitch-phase-2",
+  "tags": [
+    "happy-flow",
+    "manual"
+  ],
+  "preconditions": [
+    {
+      "id": "p1",
+      "text": "Browser available"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "action": "Open https://github.com/punkpeye/awesome-mcp-servers/pull/23218",
+      "expected": "PR is open with a one-line README addition carrying the Glama badge; it is not merged yet"
+    },
+    {
+      "id": "s2",
+      "action": "Open https://github.com/github/github-mcp-server/discussions/1257 and find the casemanager onboarding comment",
+      "expected": "Comment with io.github.laway/casemanager at 0.5.1 is present; no GitHub MCP Registry listing is claimed live yet"
+    },
+    {
+      "id": "s3",
+      "action": "Read the Submissions ledger in docs/pitch/phase-2/progress.md",
+      "expected": "Smithery reads blocked (service shut down 2026-10-31) and Docker MCP Catalog reads skipped by owner decision - neither is claimed live anywhere"
+    }
+  ],
+  "createdAt": "2026-12-15T17:55:30.903Z",
+  "updatedAt": "2026-12-15T17:55:30.903Z"
+}

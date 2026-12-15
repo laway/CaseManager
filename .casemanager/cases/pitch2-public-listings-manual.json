@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "id": "pitch2-public-listings-manual",
+  "title": "Pitch Phase 2: public listing pages show the right server (manual)",
+  "suite": "pitch-phase-2",
+  "tags": [
+    "happy-flow",
+    "manual"
+  ],
+  "preconditions": [
+    {
+      "id": "p1",
+      "text": "Browser available"
+    },
+    {
+      "id": "p2",
+      "text": "No account sign-in is needed for these pages"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "action": "Open https://www.npmjs.com/package/@alexlaway/casemanager",
+      "expected": "Version 0.5.1 is the latest published version"
+    },
+    {
+      "id": "s2",
+      "action": "Open https://glama.ai/mcp/servers/laway/CaseManager",
+      "expected": "Listing is claimed by its maintainer, shows version 0.5.1, 15 tools, and the score badge (maintenance B)"
+    },
+    {
+      "id": "s3",
+      "action": "Open https://laway.github.io/CaseManager/",
+      "expected": "The landing page loads and shows the MCP install snippet the listings link to"
+    }
+  ],
+  "createdAt": "2026-12-15T17:55:30.899Z",
+  "updatedAt": "2026-12-15T17:55:30.899Z"
+}

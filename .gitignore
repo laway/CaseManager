@@ -2,6 +2,7 @@ node_modules/
 dist/
 records/
 *.tgz
+*.mcpb
 
 # Local machine setup (not part of the distributed repo)
 /opencode.json
