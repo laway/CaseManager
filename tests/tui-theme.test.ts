@@ -9,6 +9,7 @@ import React from 'react';
 import { render } from 'ink';
 import { App } from '../src/tui/app.tsx';
 import { CaseManager } from '../src/core/manager.ts';
+import { rememberProject } from '../src/core/projects.ts';
 import { ConfigSchema, DEFAULT_CONFIG } from '../src/core/types.ts';
 import {
   RUN_STATUS_SHAPES,
@@ -234,6 +235,23 @@ test('TUI themes: t persists the picked theme to config so the next run starts i
     await restarted.waitUntil(() => stripAnsi(restarted.captured()).includes('· light'), 'restarted TUI starts in the saved light theme');
   } finally {
     await restarted.quit();
+  }
+});
+
+test('TUI themes: picking a project on a picker launch applies its saved config theme', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-theme-picker-'));
+  const home = mkdtempSync(join(tmpdir(), 'casemanager-theme-picker-home-'));
+  const { manager } = CaseManager.initProject(dir);
+  manager.createRun({ title: 'Picker theme run' });
+  manager.store.saveConfig({ ...manager.loadConfig(), tuiTheme: 'nord' });
+  rememberProject(dir, { homeDir: home });
+
+  const driven = startDrivenApp(React.createElement(App, { manager: null, registryHome: home }), 110, 35);
+  try {
+    await driven.waitUntil(() => stripAnsi(driven.captured()).includes('Projects'), 'picker launch lands on the project picker');
+    await driven.sendAndWait('\r', '· nord', 'picked project starts in its saved nord theme, not the boot default');
+  } finally {
+    await driven.quit();
   }
 });
 
