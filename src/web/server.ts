@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
 import { CaseManager, deriveCaseStatus, summarizeRun } from '../core/manager.js';
+import { jsonDirSignature } from '../core/store.js';
 import { checkForUpdate } from '../core/update.js';
 import type { Status, TestRun } from '../core/types.js';
 import { THEMES, TUI_THEME_ENV, TUI_THEME_NAMES, parseThemeName, resolveThemeName } from '../tui/theme.js';
@@ -86,8 +87,14 @@ export function createWebServer(manager: CaseManager): Server {
   const sseClients = new Set<ServerResponse>();
   const watchers: FSWatcher[] = [];
   let notifyTimer: ReturnType<typeof setTimeout> | null = null;
+  const dirs = [manager.store.dataDir, manager.store.casesDir, manager.store.runsDir];
+  // Poll fallback (see jsonDirSignature): fs.watch never recovers when a
+  // watched dir is missing at startup or removed/recreated while watched.
+  let lastSignature = jsonDirSignature(dirs);
+  let poll: ReturnType<typeof setInterval> | undefined;
 
   const broadcastReload = () => {
+    lastSignature = jsonDirSignature(dirs);
     const payload = 'event: reload\ndata: {}\n\n';
     for (const client of sseClients) {
       try {
@@ -102,20 +109,28 @@ export function createWebServer(manager: CaseManager): Server {
     notifyTimer = setTimeout(broadcastReload, 150);
     notifyTimer.unref?.();
   };
-  for (const dir of [manager.store.dataDir, manager.store.casesDir, manager.store.runsDir]) {
+  for (const dir of dirs) {
     try {
       const watcher = watch(dir, (_event, filename) => {
         if (filename && !String(filename).endsWith('.json')) return;
         scheduleReload();
       });
       watcher.on('error', () => {
-        // Watching is best-effort; the page still works with manual refresh.
+        // Dead watcher: the poll below still notices changes.
       });
       watchers.push(watcher);
     } catch {
-      // Directory unavailable: no live reload, everything else still works.
+      // Directory unavailable yet: the poll below picks it up when it appears.
     }
   }
+  poll = setInterval(() => {
+    const next = jsonDirSignature(dirs);
+    if (next !== lastSignature) {
+      lastSignature = next;
+      scheduleReload();
+    }
+  }, 1000);
+  poll.unref?.();
 
   const server = createServer((req, res) => {
     void handle(req, res).catch((err: unknown) => {
@@ -294,6 +309,7 @@ export function createWebServer(manager: CaseManager): Server {
 
   server.on('close', () => {
     if (notifyTimer) clearTimeout(notifyTimer);
+    if (poll) clearInterval(poll);
     for (const watcher of watchers) watcher.close();
     for (const client of sseClients) {
       try {

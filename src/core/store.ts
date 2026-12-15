@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ConfigSchema, RunSchema, TestCaseSchema, type ProjectConfig, type TestCase, type TestRun } from './types.js';
@@ -14,6 +14,38 @@ export function assertValidId(id: string, label: string): void {
 
 export function dataDirOf(projectRoot: string): string {
   return join(projectRoot, DATA_DIR);
+}
+
+/**
+ * Cheap change detector for the fs.watch poll fallbacks (TUI, web, MCP):
+ * `name:mtime:size` per JSON file in each dir, joined per dir. A missing
+ * dir contributes '' so its later appearance changes the signature. Polling
+ * this covers the cases fs.watch never recovers from: a dir missing at
+ * watch time (watch() throws - e.g. a fresh clone has no runs/ folder,
+ * since git does not track empty directories) and a dir removed and
+ * recreated while watched (the watcher stays bound to the deleted dir).
+ */
+export function jsonDirSignature(dirs: readonly string[]): string {
+  return dirs
+    .map((dir) => {
+      try {
+        return readdirSync(dir)
+          .filter((f) => f.endsWith('.json'))
+          .sort()
+          .map((f) => {
+            try {
+              const s = statSync(join(dir, f));
+              return `${f}:${s.mtimeMs}:${s.size}`;
+            } catch {
+              return f;
+            }
+          })
+          .join(',');
+      } catch {
+        return '';
+      }
+    })
+    .join('|');
 }
 
 export function findProjectRoot(opts: { project?: string; cwd?: string } = {}): string {

@@ -4,6 +4,7 @@ import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
 import { CaseManager, deriveCaseStatus, diffCases, diffRun, diffRunsList, formatStepProgress, preconditionBlockers, summarizeRun, type RunSummary, type SnapshotChange } from '../core/manager.js';
 import { listKnownProjects, rememberProject, resolveProjectPath, type KnownProject } from '../core/projects.js';
+import { jsonDirSignature } from '../core/store.js';
 import { checkForUpdate } from '../core/update.js';
 import type { CaseExecution, CommandRun, RunCaseSnapshot, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
 import {
@@ -315,8 +316,14 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
   // (with its toast) once the screen is interactive again.
   useEffect(() => {
     if (!manager) return;
+    const dirs = [manager.store.dataDir, manager.store.casesDir, manager.store.runsDir];
+    // Poll fallback (see jsonDirSignature): fs.watch alone never recovers
+    // when a dir is missing at watch time or removed/recreated while
+    // watching; switching projects used to mask both by re-subscribing.
+    let lastSignature = jsonDirSignature(dirs);
     let timer: ReturnType<typeof setTimeout> | null = null;
     const reload = () => {
+      lastSignature = jsonDirSignature(dirs);
       const paused =
         followPausedRef.current || screenRef.current === 'note' || screenRef.current === 'confirm' || screenRef.current === 'output';
       if (paused) {
@@ -331,21 +338,32 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
       timer.unref?.();
     };
     const watchers: FSWatcher[] = [];
-    for (const dir of [manager.store.dataDir, manager.store.casesDir, manager.store.runsDir]) {
+    for (const dir of dirs) {
       try {
-        watchers.push(
-          watch(dir, (_event, filename) => {
-            if (filename && !String(filename).endsWith('.json')) return;
-            onChange();
-          }),
-        );
+        const watcher = watch(dir, (_event, filename) => {
+          if (filename && !String(filename).endsWith('.json')) return;
+          onChange();
+        });
+        watcher.on('error', () => {
+          // Dead watcher: the poll below still notices changes.
+        });
+        watchers.push(watcher);
       } catch {
-        // Watcher unavailable (e.g. dir removed): the TUI still works, it just
-        // refreshes on reopen instead of live.
+        // Watcher unavailable (e.g. dir not there yet): the poll below picks
+        // the folder up when it appears.
       }
     }
+    const poll = setInterval(() => {
+      const next = jsonDirSignature(dirs);
+      if (next !== lastSignature) {
+        lastSignature = next;
+        onChange();
+      }
+    }, 1000);
+    poll.unref?.();
     return () => {
       if (timer) clearTimeout(timer);
+      clearInterval(poll);
       for (const watcher of watchers) watcher.close();
     };
     // Re-subscribes when the picker switches projects; everything else the

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CaseManager } from '../src/core/manager.ts';
@@ -206,6 +206,43 @@ test('web server: SSE reload event fires when the run file changes externally', 
     })();
     await new Promise((r) => setTimeout(r, 300));
     manager.recordStepResult(run.id, c.id, 's1', 'passed');
+    await Promise.race([
+      readPromise,
+      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('no SSE reload event within 5s')), 5000)),
+    ]);
+    assert.match(received, /event: reload/);
+    await reader.cancel().catch(() => undefined);
+  } finally {
+    controller.abort();
+    await web.close();
+  }
+});
+
+test('web server: SSE reload fires when runs/ was missing at startup and appears later', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-web-poll-'));
+  const { manager } = CaseManager.initProject(dir);
+  const c = manager.createCase({ title: 'Poll case', steps: [{ action: 'step one' }] });
+  // No runs/ folder at startup (fresh clone with no runs yet): fs.watch on it
+  // cannot attach, and must not stay blind to the first external run.
+  rmSync(join(dir, '.casemanager', 'runs'), { recursive: true, force: true });
+  const web = await startWebServer(manager, { port: 0, host: '127.0.0.1' });
+  const controller = new AbortController();
+  try {
+    const res = await fetch(web.url + '/api/events', { signal: controller.signal });
+    assert.equal(res.status, 200);
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let received = '';
+    const readPromise = (async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += decoder.decode(value, { stream: true });
+        if (received.includes('event: reload')) break;
+      }
+    })();
+    await new Promise((r) => setTimeout(r, 300));
+    manager.createRun({ caseIds: [c.id] });
     await Promise.race([
       readPromise,
       new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('no SSE reload event within 5s')), 5000)),

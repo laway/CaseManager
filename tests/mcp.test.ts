@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -218,6 +218,56 @@ test('MCP server sends a run_completed notification when a run completes externa
       if (!hit) await new Promise((r) => setTimeout(r, 25));
     }
     assert.ok(hit, 'expected a casemanager/run_completed notification');
+    const params = hit.params as { status: string; summary: { counts: Record<string, number> } };
+    assert.equal(params.status, 'completed');
+    assert.equal(params.summary.counts.passed, 1);
+  } finally {
+    client.close();
+  }
+});
+
+test('MCP server sends run_completed when runs/ was missing at startup or recreated while running', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-mcp-poll-'));
+  const { manager } = CaseManager.initProject(dir);
+  const c = manager.createCase({ title: 'Poll notify case', steps: [{ action: 'Only step' }] });
+  const runsDir = join(dir, '.casemanager', 'runs');
+  // No runs/ folder at startup (fresh clone with no runs yet): fs.watch on it
+  // cannot attach, and must not stay blind to runs created later. The second
+  // run covers runs/ removed and recreated while the watcher is live.
+  rmSync(runsDir, { recursive: true, force: true });
+
+  const client = new McpClient(dir);
+  try {
+    const initRes = await client.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'casemanager-test', version: '0' },
+    });
+    assert.ok(initRes.result);
+    client.notify('notifications/initialized');
+
+    const waitFor = async (runId: string): Promise<JsonRpcResponse> => {
+      const deadline = Date.now() + 8000;
+      let hit: JsonRpcResponse | undefined;
+      while (Date.now() < deadline && !hit) {
+        hit = client.notifications.find((n) => n.method === 'casemanager/run_completed' && (n.params as { runId?: string } | undefined)?.runId === runId);
+        if (!hit) await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.ok(hit, `expected a casemanager/run_completed notification for ${runId}`);
+      return hit;
+    };
+
+    const first = manager.createRun({ caseIds: [c.id] });
+    await new Promise((r) => setTimeout(r, 300));
+    manager.recordCaseResult(first.id, c.id, 'passed');
+    await waitFor(first.id);
+
+    rmSync(runsDir, { recursive: true, force: true });
+    mkdirSync(runsDir, { recursive: true });
+    const second = manager.createRun({ caseIds: [c.id] });
+    await new Promise((r) => setTimeout(r, 300));
+    manager.recordCaseResult(second.id, c.id, 'passed');
+    const hit = await waitFor(second.id);
     const params = hit.params as { status: string; summary: { counts: Record<string, number> } };
     assert.equal(params.status, 'completed');
     assert.equal(params.summary.counts.passed, 1);

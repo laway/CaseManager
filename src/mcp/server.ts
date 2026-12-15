@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { CaseManager, deriveCaseStatus, summarizeRun } from '../core/manager.js';
+import { jsonDirSignature } from '../core/store.js';
 import type { TestRun } from '../core/types.js';
 import { getCurrentVersion } from '../core/update.js';
 
@@ -113,25 +114,44 @@ export function createMcpServer(managerOrResolve: CaseManager | (() => CaseManag
     }
   };
   if (initialManager) {
+    const runsDir = initialManager.store.runsDir;
     let watcher: ReturnType<typeof watch> | undefined;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    // Poll fallback (see jsonDirSignature): fs.watch never recovers when
+    // runs/ is missing at startup or removed/recreated while watched, so
+    // completions from runs created in those states would never notify.
+    let lastSignature = jsonDirSignature([runsDir]);
+    const scheduleCheck = () => {
+      if (notifyTimer) clearTimeout(notifyTimer);
+      notifyTimer = setTimeout(() => {
+        lastSignature = jsonDirSignature([runsDir]);
+        void checkRuns();
+      }, 150);
+      notifyTimer.unref?.();
+    };
     try {
-      watcher = watch(initialManager.store.runsDir, (_event, filename) => {
+      watcher = watch(runsDir, (_event, filename) => {
         if (filename && !String(filename).endsWith('.json')) return;
-        if (notifyTimer) clearTimeout(notifyTimer);
-        notifyTimer = setTimeout(() => {
-          void checkRuns();
-        }, 150);
-        notifyTimer.unref?.();
+        scheduleCheck();
       });
       watcher.on('error', () => {
-        // Watching is best-effort; tool calls still work without it.
+        // Dead watcher: the poll below still notices changes.
       });
     } catch {
       watcher = undefined;
     }
+    poll = setInterval(() => {
+      const next = jsonDirSignature([runsDir]);
+      if (next !== lastSignature) {
+        lastSignature = next;
+        scheduleCheck();
+      }
+    }, 1000);
+    poll.unref?.();
     const previousOnClose = server.server.onclose;
     server.server.onclose = () => {
       if (notifyTimer) clearTimeout(notifyTimer);
+      if (poll) clearInterval(poll);
       try {
         watcher?.close();
       } catch {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
@@ -260,6 +260,35 @@ test('AL-31 TUI: l pauses follow, note screen auto-pauses, and both apply with a
     await app.stop();
   }
 
+});
+
+test('AL-31 TUI: a run created when runs/ was missing at open, or removed and recreated while open, still appears', async () => {
+  const { dir, manager } = seedProject();
+  const runsDir = join(dir, '.casemanager', 'runs');
+  // A fresh clone/checkout of a project with no runs yet has no runs/ folder
+  // (git does not track empty directories): the watcher for it cannot attach
+  // at open, and must still notice the first externally created run.
+  rmSync(runsDir, { recursive: true, force: true });
+  const app = await startApp(manager);
+  try {
+    await app.waitFrom(0, 'Test Runs (newest first)', 'runs list');
+    let at = app.mark();
+    const first = manager.createRun({});
+    await app.waitFrom(at, `run added ${first.id} - just now`, 'toast for the first external run');
+    await app.waitFrom(at, '0/2 steps', 'first run in the runs list');
+
+    // Same dead end while open: runs/ removed and recreated underneath the
+    // watcher (a git checkout that empties, then a run recreates it), so the
+    // original watcher stays bound to the deleted directory.
+    rmSync(runsDir, { recursive: true, force: true });
+    mkdirSync(runsDir, { recursive: true });
+    at = app.mark();
+    const second = manager.createRun({});
+    await app.waitFrom(at, `run added ${second.id} - just now`, 'toast for the run created after runs/ was recreated');
+    await app.waitFrom(at, '0/2 steps', 'second run in the runs list');
+  } finally {
+    await app.stop();
+  }
 });
 
 test('AL-31 TUI: the global cases cursor follows its case id across an insertion ahead of it', async () => {
