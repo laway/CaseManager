@@ -10,6 +10,9 @@ import type { AddressInfo } from 'node:net';
 const repoRoot = join(import.meta.dirname, '..');
 const cli = join(repoRoot, 'dist', 'cli', 'main.js');
 
+// Keep CLI runs out of the real user-level project registry.
+process.env.CASEMANAGER_HOME ??= mkdtempSync(join(tmpdir(), 'casemanager-home-'));
+
 function runCli(args: string[], cwd: string) {
   return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' });
 }

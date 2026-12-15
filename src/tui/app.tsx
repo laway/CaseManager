@@ -3,6 +3,7 @@ import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
 import { CaseManager, deriveCaseStatus, diffCases, diffRun, diffRunsList, formatStepProgress, preconditionBlockers, summarizeRun, type RunSummary, type SnapshotChange } from '../core/manager.js';
+import { listKnownProjects, rememberProject, resolveProjectPath, type KnownProject } from '../core/projects.js';
 import { checkForUpdate } from '../core/update.js';
 import type { CaseExecution, CommandRun, RunCaseSnapshot, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
 import {
@@ -19,7 +20,7 @@ import {
   type TuiTheme,
 } from './theme.js';
 
-type Screen = 'runs' | 'cases' | 'runCases' | 'caseView' | 'detail' | 'confirm' | 'output' | 'note';
+type Screen = 'runs' | 'cases' | 'runCases' | 'caseView' | 'detail' | 'confirm' | 'output' | 'note' | 'projects' | 'addProject';
 type PendingConfirm = { kind: 'command' } | { kind: 'mark-case'; status: TerminalStatus } | null;
 type PendingMark = { scope: 'step' | 'case'; status: TerminalStatus; returnTo: 'detail' | 'runCases' } | null;
 
@@ -135,7 +136,8 @@ interface BootData {
   error: string | null;
 }
 
-function loadBoot(manager: CaseManager, initialRunId?: string): BootData {
+function loadBoot(manager: CaseManager | null, initialRunId?: string): BootData {
+  if (!manager) return { runs: [], cases: [], run: null, error: null };
   try {
     const runs = manager.listRuns().map(summarizeRun);
     const cases = manager.listCases();
@@ -149,14 +151,26 @@ function loadBoot(manager: CaseManager, initialRunId?: string): BootData {
 }
 
 export interface TuiProps {
-  manager: CaseManager;
+  /** Active project at launch; null starts on the project picker (no project found from cwd). */
+  manager?: CaseManager | null;
   initialRunId?: string;
   initialTheme?: string;
+  /** Registry folder override (defaults to CASEMANAGER_HOME or ~/.casemanager); tests point it at a temp folder. */
+  registryHome?: string;
+}
+
+/** Folder identity for the picker: resolved, and case-insensitive on Windows. */
+function sameProjectPath(a: string, b: string): boolean {
+  const normalize = (p: string): string => {
+    const resolved = p.replace(/[\\/]+$/, '') || p;
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(a) === normalize(b);
 }
 
 type CompactMode = 'auto' | boolean;
 
-export function App({ manager, initialRunId, initialTheme }: TuiProps) {
+export function App({ manager: initialManager, initialRunId, initialTheme, registryHome }: TuiProps) {
   const { exit } = useApp();
   const { stdout } = useStdout();
   const size = stdout as unknown as { columns?: number; rows?: number } | undefined;
@@ -165,10 +179,15 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   // Header + footer + borders + list heading leave this many rows for list items.
   const listPageSize = Math.min(40, Math.max(3, termRows - 9));
   const executor = currentExecutor();
-  const projectName = projectNameOf(manager.projectRoot);
+  // The active project is state, not a fixed prop: the picker (o on the list
+  // screens) swaps it in place - every handler below reads this binding, the
+  // watcher effect re-subscribes to the new project's folders, and boot-style
+  // state is reset by switchToProject.
+  const [manager, setManager] = useState<CaseManager | null>(initialManager ?? null);
+  const projectName = manager ? projectNameOf(manager.projectRoot) : '(no project)';
 
-  const [boot] = useState<BootData>(() => loadBoot(manager, initialRunId));
-  const [screen, setScreen] = useState<Screen>(boot.run ? 'runCases' : 'runs');
+  const [boot] = useState<BootData>(() => loadBoot(initialManager ?? null, initialRunId));
+  const [screen, setScreen] = useState<Screen>(boot.run ? 'runCases' : initialManager ? 'runs' : 'projects');
   const [runsList, setRunsList] = useState<RunSummary[]>(boot.runs);
   const [globalCases, setGlobalCases] = useState<TestCase[]>(boot.cases);
   const [run, setRun] = useState<TestRun | null>(boot.run);
@@ -199,6 +218,15 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   const [followPaused, setFollowPaused] = useState(false);
   const [pendingChanges, setPendingChanges] = useState(0);
   const effectivePaused = followPaused || screen === 'note' || screen === 'confirm' || screen === 'output';
+  // Project picker (o): the remembered projects, the cursor, where Esc
+  // returns to, and the add-by-path text. The list is re-read from the
+  // registry every time the picker opens.
+  const [projectsList, setProjectsList] = useState<KnownProject[]>(() =>
+    listKnownProjects({ homeDir: registryHome, currentRoot: initialManager?.projectRoot }),
+  );
+  const [selectedProjectIdx, setSelectedProjectIdx] = useState(0);
+  const [projectsReturnTo, setProjectsReturnTo] = useState<'runs' | 'cases' | 'runCases'>('runs');
+  const [addPathText, setAddPathText] = useState('');
 
   // Display settings (AL-19): theme/wrap/compact start from the App prop,
   // CASEMANAGER_TUI_THEME, then .casemanager/config.json, then defaults.
@@ -206,7 +234,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   const [themeName, setThemeName] = useState<TuiThemeName>(() => {
     let configTheme: string | undefined;
     try {
-      configTheme = manager.loadConfig().tuiTheme;
+      configTheme = manager?.loadConfig().tuiTheme;
     } catch {
       configTheme = undefined;
     }
@@ -215,14 +243,14 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   const theme = THEMES[themeName];
   const [wrapOn, setWrapOn] = useState<boolean>(() => {
     try {
-      return manager.loadConfig().tuiWrap ?? false;
+      return manager?.loadConfig().tuiWrap ?? false;
     } catch {
       return false;
     }
   });
   const [compactMode, setCompactMode] = useState<CompactMode>(() => {
     try {
-      return manager.loadConfig().tuiCompact ?? 'auto';
+      return manager?.loadConfig().tuiCompact ?? 'auto';
     } catch {
       return 'auto';
     }
@@ -286,6 +314,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   // only counted as `changes waiting: N`; the resume effect below applies it
   // (with its toast) once the screen is interactive again.
   useEffect(() => {
+    if (!manager) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const reload = () => {
       const paused =
@@ -317,11 +346,18 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     }
     return () => {
       if (timer) clearTimeout(timer);
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       for (const watcher of watchers) watcher.close();
     };
-    // Mount once for the session: everything else is read through refs.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Re-subscribes when the picker switches projects; everything else the
+    // reload path needs is read through refs, so it always sees the active
+    // project. The toast timer is cleared by the unmount effect below -
+    // clearing it here would kill a switch toast set in the same batch.
+  }, [manager]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   const onCasesTab = screen === 'cases' || screen === 'caseView';
@@ -335,6 +371,9 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   });
   const globalCaseIdx = Math.min(selectedGlobalCaseIdx, Math.max(0, filteredGlobalCases.length - 1));
   const currentGlobalCase = filteredGlobalCases[globalCaseIdx] ?? null;
+
+  const projectIdx = Math.min(selectedProjectIdx, Math.max(0, projectsList.length - 1));
+  const currentProjectEntry = projectsList[projectIdx] ?? null;
 
   const filteredCases = run
     ? run.cases.filter((snap) => {
@@ -383,6 +422,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   // changes surface as one toast line; our own writes diff to nothing
   // because the sync effect already moved the baseline onto them.
   function applyReload() {
+    if (!manager) return;
     const baseline = baselineRef.current;
     let nextRuns = baseline.runs;
     let nextCases = baseline.cases;
@@ -473,6 +513,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }, [effectivePaused, pendingChanges]);
 
   function reloadRuns() {
+    if (!manager) return;
     try {
       setRunsList(manager.listRuns().map(summarizeRun));
     } catch (err) {
@@ -481,6 +522,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }
 
   function reloadGlobalCases() {
+    if (!manager) return;
     try {
       setGlobalCases(manager.listCases());
     } catch (err) {
@@ -503,7 +545,96 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     setScreen('cases');
   }
 
+  /** Open the project picker (o on the list screens): re-read the registry, cursor on the active project. */
+  function openProjects(returnTo: 'runs' | 'cases' | 'runCases') {
+    const known = listKnownProjects({ homeDir: registryHome, currentRoot: manager?.projectRoot });
+    setProjectsList(known);
+    const currentIdx = manager ? known.findIndex((p) => sameProjectPath(p.path, manager.projectRoot)) : -1;
+    setSelectedProjectIdx(currentIdx > 0 ? currentIdx : 0);
+    setProjectsReturnTo(returnTo);
+    setError(null);
+    setScreen('projects');
+  }
+
+  /**
+   * Switch the whole session to another project in place: validate its
+   * config first (a bad project leaves the current one untouched), remember
+   * it in the registry, then reset every per-project cursor/screen to a
+   * fresh boot on the new project. Display settings (theme/wrap/compact)
+   * stay with the session; `t` from now on saves to the new project.
+   */
+  function switchToProject(root: string): boolean {
+    let next: CaseManager;
+    try {
+      next = new CaseManager(root);
+      next.loadConfig();
+    } catch (err) {
+      setError(errorMessage(err));
+      return false;
+    }
+    try {
+      rememberProject(root, { homeDir: registryHome });
+    } catch {
+      // Registry is a convenience listing; switching still works.
+    }
+    const known = listKnownProjects({ homeDir: registryHome, currentRoot: root });
+    setProjectsList(known);
+    const nextIdx = known.findIndex((p) => sameProjectPath(p.path, root));
+    setSelectedProjectIdx(nextIdx > 0 ? nextIdx : 0);
+    setManager(next);
+    const nextBoot = loadBoot(next);
+    setRunsList(nextBoot.runs);
+    setGlobalCases(nextBoot.cases);
+    setRun(null);
+    setError(nextBoot.error);
+    setSelectedRunIdx(0);
+    setSelectedGlobalCaseIdx(0);
+    setSelectedCaseIdx(0);
+    setSelectedStepIdx(0);
+    setSelectedRunPreIdx(null);
+    setSelectedCasePreIdx(null);
+    setSearchText('');
+    setSearchMode(false);
+    setShowHelp(false);
+    setPendingConfirm(null);
+    setPendingMark(null);
+    setNoteText('');
+    setRunning(false);
+    setLastCommandRun(null);
+    setFollowPaused(false);
+    setPendingChanges(0);
+    setScreen('runs');
+    setToast(`Switched to project ${projectNameOf(root)} - just now`);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 5000);
+    toastTimerRef.current.unref?.();
+    return true;
+  }
+
+  function pickProject(entry: KnownProject) {
+    if (manager && sameProjectPath(entry.path, manager.projectRoot)) {
+      setScreen(projectsReturnTo === 'runCases' && !run ? 'runs' : projectsReturnTo);
+      return;
+    }
+    switchToProject(entry.path);
+  }
+
+  function submitAddProject() {
+    let root: string;
+    try {
+      root = resolveProjectPath(addPathText);
+    } catch (err) {
+      setError(errorMessage(err));
+      return;
+    }
+    if (switchToProject(root)) {
+      setAddPathText('');
+      setError(null);
+    }
+  }
+
   function openRun(runId: string) {
+    if (!manager) return;
     try {
       const loaded = manager.getRun(runId);
       setRun(loaded);
@@ -517,6 +648,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }
 
   function createNewRun() {
+    if (!manager) return;
     try {
       const created = manager.createRun({});
       reloadRuns();
@@ -532,7 +664,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }
 
   function toggleRunPrecondition() {
-    if (!run || !currentRunPrecondition) return;
+    if (!manager || !run || !currentRunPrecondition) return;
     try {
       const checked = !run.preconditionChecks?.[currentRunPrecondition.id];
       setRun(manager.setRunPreconditionChecked(run.id, currentRunPrecondition.id, checked, { executor }));
@@ -544,7 +676,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }
 
   function toggleCasePrecondition() {
-    if (!run || !currentCase || !currentCasePrecondition) return;
+    if (!manager || !run || !currentCase || !currentCasePrecondition) return;
     try {
       const checked = !run.executions[currentCase.caseId]?.preconditions?.[currentCasePrecondition.id];
       setRun(manager.setCasePreconditionChecked(run.id, currentCase.caseId, currentCasePrecondition.id, checked, { executor }));
@@ -556,7 +688,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }
 
   function applyMark(scope: 'step' | 'case', status: Status, note?: string) {
-    if (!run || !currentCase) return;
+    if (!manager || !run || !currentCase) return;
     try {
       let updated: TestRun;
       if (scope === 'step') {
@@ -578,7 +710,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }
 
   async function executeConfirmedCommand() {
-    if (!run || !currentCase || !currentStep?.command) return;
+    if (!manager || !run || !currentCase || !currentStep?.command) return;
     const { id: runId } = run;
     const { caseId } = currentCase;
     const stepId = currentStep.id;
@@ -601,6 +733,26 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }
 
   useInput((input, key) => {
+    if (screen === 'addProject') {
+      if (key.escape) {
+        setAddPathText('');
+        setError(null);
+        setScreen('projects');
+        return;
+      }
+      if (key.return) {
+        submitAddProject();
+        return;
+      }
+      if (key.backspace || key.delete) {
+        setAddPathText((v) => v.slice(0, -1));
+        return;
+      }
+      if (key.tab) return;
+      if (!key.ctrl && !key.meta && input) setAddPathText((v) => v + input);
+      return;
+    }
+
     if (screen === 'note') {
       if (key.escape) {
         const back = pendingMark?.returnTo ?? 'detail';
@@ -673,7 +825,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       const next = nextTheme(themeName);
       setThemeName(next);
       try {
-        manager.setTuiTheme(next);
+        manager?.setTuiTheme(next);
       } catch {
         // The session theme still applies; the next run falls back to config/env.
       }
@@ -719,6 +871,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     }
 
     if (key.upArrow) {
+      if (screen === 'projects') setSelectedProjectIdx((i) => Math.max(0, Math.min(i, projectsList.length - 1) - 1));
       if (screen === 'runs') setSelectedRunIdx((i) => Math.max(0, Math.min(i, runsList.length - 1) - 1));
       if (screen === 'cases') setSelectedGlobalCaseIdx((i) => Math.max(0, Math.min(i, filteredGlobalCases.length - 1) - 1));
       // AL-14: the run/setup list and the case list share one cursor - up from
@@ -746,6 +899,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       return;
     }
     if (key.downArrow) {
+      if (screen === 'projects') setSelectedProjectIdx((i) => Math.min(Math.max(0, projectsList.length - 1), i + 1));
       if (screen === 'runs') setSelectedRunIdx((i) => Math.min(Math.max(0, runsList.length - 1), i + 1));
       if (screen === 'cases') setSelectedGlobalCaseIdx((i) => Math.min(Math.max(0, filteredGlobalCases.length - 1), i + 1));
       if (screen === 'runCases') {
@@ -769,7 +923,30 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       return;
     }
 
+    if (screen === 'projects') {
+      if (key.escape || input === 'o') {
+        if (manager) setScreen(projectsReturnTo === 'runCases' && !run ? 'runs' : projectsReturnTo);
+        return;
+      }
+      if (input === 'q') {
+        exit();
+        return;
+      }
+      if (input === 'a') {
+        setAddPathText('');
+        setError(null);
+        setScreen('addProject');
+        return;
+      }
+      if (key.return && currentProjectEntry) pickProject(currentProjectEntry);
+      return;
+    }
+
     if (screen === 'runs') {
+      if (input === 'o') {
+        openProjects('runs');
+        return;
+      }
       if (input === 'q') {
         exit();
         return;
@@ -778,7 +955,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         createNewRun();
         return;
       }
-      if (input === 'd' && runsList[runIdx]) {
+      if (input === 'd' && manager && runsList[runIdx]) {
         try {
           const copy = manager.duplicateRun(runsList[runIdx]!.runId);
           const runs = manager.listRuns().map(summarizeRun);
@@ -796,6 +973,10 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     }
 
     if (screen === 'cases') {
+      if (input === 'o') {
+        openProjects('cases');
+        return;
+      }
       if (key.escape) {
         switchToRuns();
         return;
@@ -823,6 +1004,10 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     }
 
     if (screen === 'runCases') {
+      if (input === 'o') {
+        openProjects('runCases');
+        return;
+      }
       if (key.escape) {
         setScreen('runs');
         setRun(null);
@@ -946,9 +1131,19 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
           {updateNoticeVersion ? <Text color={theme.warning}> - update v{updateNoticeVersion} available</Text> : null}
         </Box>
         <Box flexDirection="row">
-          {onCasesTab ? <Text color={theme.muted}>Test Runs</Text> : <Text bold inverse color={theme.selection}>[Test Runs]</Text>}
-          <Text>  </Text>
-          {onCasesTab ? <Text bold inverse color={theme.selection}>[Test Cases]</Text> : <Text color={theme.muted}>Test Cases</Text>}
+          {screen === 'projects' || screen === 'addProject' ? (
+            <>
+              <Text color={theme.muted}>Test Runs</Text>
+              <Text>  </Text>
+              <Text color={theme.muted}>Test Cases</Text>
+            </>
+          ) : (
+            <>
+              {onCasesTab ? <Text color={theme.muted}>Test Runs</Text> : <Text bold inverse color={theme.selection}>[Test Runs]</Text>}
+              <Text>  </Text>
+              {onCasesTab ? <Text bold inverse color={theme.selection}>[Test Cases]</Text> : <Text color={theme.muted}>Test Cases</Text>}
+            </>
+          )}
         </Box>
       </Box>
     );
@@ -957,13 +1152,17 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   function hintsForScreen(): string {
     switch (screen) {
       case 'runs':
-        return 'up/down - enter - n new - d duplicate - Tab Cases - t theme - ? - q';
+        return 'up/down - enter - n new - d duplicate - o projects - Tab Cases - t theme - ? - q';
       case 'cases':
-        return 'up/down - enter view - / filter - Tab Test Runs - t theme - ? help - q quit';
+        return 'up/down - enter view - / filter - o projects - Tab Test Runs - t theme - ? help - q quit';
+      case 'projects':
+        return 'up/down - enter switch - a add path - esc back - q quit';
+      case 'addProject':
+        return 'type path - enter open - esc cancel';
       case 'caseView':
         return 'esc back - w wrap - t theme - Tab Test Runs - ? help - q quit';
       case 'runCases':
-        return 'space setup - enter open - p pass - f fail - u reset - esc/q';
+        return 'space setup - enter open - p pass - f fail - u reset - o projects - esc/q';
       case 'detail':
         return 'space check pre - p/f/b/s - u/U reset - r run - esc - q';
       case 'confirm':
@@ -997,7 +1196,14 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         </Box>
       );
     }
-    const projectPathText = truncate(manager.projectRoot, 34);
+    if (!manager) {
+      return (
+        <Box flexDirection="row" paddingX={padX}>
+          <Text color={theme.muted}>{truncate(footerLeft, Math.max(10, termCols - 2 * padX))}</Text>
+        </Box>
+      );
+    }
+    const projectPathText = truncate(manager?.projectRoot ?? '', 34);
     const rightWidth = projectName.length + 1 + projectPathText.length;
     const hints = truncate(footerLeft, Math.max(20, termCols - rightWidth - 6));
     return (
@@ -1017,6 +1223,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
       <Box flexDirection="column">
         <Text bold color={theme.heading}>Help</Text>
         <Text color={theme.foreground}>Tab - switch between Test Runs and Test Cases (on list screens)</Text>
+        <Text color={theme.foreground}>o - switch project (picker of every remembered project; a adds a project by path, enter switches in place)</Text>
         <Text color={theme.foreground}>up/down move - enter open/confirm - esc back/cancel - q quit - ? close help</Text>
         <Text color={theme.foreground}>Test Runs: n new run (from all cases), d duplicate highlighted run, / filter cases inside a run</Text>
         <Text color={theme.foreground}>Inside a run: p pass case / f fail case (note) / u reset case right from the list - marks advance to the next case</Text>
@@ -1074,6 +1281,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   }
 
   function loadRunById(runId: string): TestRun | null {
+    if (!manager) return null;
     try {
       return manager.getRun(runId);
     } catch {
@@ -1283,7 +1491,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
           {c.tags.length ? `  Tags: ${c.tags.join(', ')}` : ''}
         </Text>
         {compact || preview ? null : (
-          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, width - 12))})</Text>
+          <Text color={theme.muted}>Project: {projectName} ({truncate(manager?.projectRoot ?? '', Math.max(12, width - 12))})</Text>
         )}
         {preItems.length ? <Text bold color={theme.heading}>Preconditions:</Text> : null}
         {preItems.map((p) => field(`  - ${p.id}: `, p.text, theme.foreground, width - 16, width - 16, `pre-${p.id}`))}
@@ -1328,7 +1536,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
           <Text color={theme.muted}>Steps: {stepProgressText(summary, 'Steps: '.length, width)}</Text>
         )}
         {compact ? null : (
-          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(10, width - 12 - projectName.length))})</Text>
+          <Text color={theme.muted}>Project: {projectName} ({truncate(manager?.projectRoot ?? '', Math.max(10, width - 12 - projectName.length))})</Text>
         )}
         {searchMode || searchText ? <Text color={theme.muted}>{searchMode ? `Filter: ${searchText}_ (enter/esc done)` : `Filter: ${searchText}`}</Text> : null}
         {run.preconditions?.length ? (
@@ -1459,7 +1667,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
           {currentCase.tags.length ? `  Tags: ${currentCase.tags.join(', ')}` : ''}
         </Text>
         {opts.showProject ? (
-          <Text color={theme.muted}>Project: {projectName} ({truncate(manager.projectRoot, Math.max(12, width - 12))})</Text>
+          <Text color={theme.muted}>Project: {projectName} ({truncate(manager?.projectRoot ?? '', Math.max(12, width - 12))})</Text>
         ) : null}
         {casePreItems.length ? (
           <Box flexDirection="column">
@@ -1534,7 +1742,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         <Box flexDirection="column">
           <Text bold color={theme.heading}>Run this command?</Text>
           <Text color={theme.command}>{truncate(currentStep.command, lineWidth)}</Text>
-          <Text color={theme.muted}>Working directory: {truncate(manager.projectRoot, lineWidth - 20)}</Text>
+          <Text color={theme.muted}>Working directory: {truncate(manager?.projectRoot ?? '', lineWidth - 20)}</Text>
         </Box>
       );
     }
@@ -1591,6 +1799,47 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
     );
   }
 
+  function renderProjects() {
+    const [start, end] = windowRange(projectIdx, projectsList.length, listPageSize);
+    return (
+      <Box flexDirection="column">
+        <Text bold color={theme.heading}>Projects</Text>
+        <Text color={theme.muted}>Every project remembered on this machine - enter switches in place, one TUI instance for all of them</Text>
+        {projectsList.length === 0 ? (
+          <Text color={theme.muted}>No projects remembered yet. Press a to add a project folder.</Text>
+        ) : (
+          projectsList.slice(start, end).map((p, i) => {
+            const idx = start + i;
+            const isCurrent = manager !== null && sameProjectPath(p.path, manager.projectRoot);
+            const label = `${projectNameOf(p.path)} - ${p.path}${isCurrent ? ' (current)' : ''}${p.lastUsedAt ? ` - last used ${p.lastUsedAt.slice(0, 10)}` : ''}`;
+            return (
+              <Text key={p.path} bold={idx === projectIdx} color={idx === projectIdx ? theme.selection : theme.foreground}>
+                {idx === projectIdx ? '> ' : '  '}
+                {truncate(label, Math.max(10, lineWidth - 4))}
+              </Text>
+            );
+          })
+        )}
+        <Text color={theme.muted}>a add project by path{manager ? ' - esc back' : ''}</Text>
+      </Box>
+    );
+  }
+
+  function renderAddProject() {
+    return (
+      <Box flexDirection="column">
+        <Text bold color={theme.heading}>Add a project</Text>
+        <Text color={theme.muted}>Type or paste the project folder (a folder inside the project works too), then Enter:</Text>
+        <Text color={theme.foreground}>
+          {'> '}
+          {addPathText}
+          _
+        </Text>
+        <Text color={theme.muted}>The folder must hold a .casemanager folder - run casemanager init there first if it does not.</Text>
+      </Box>
+    );
+  }
+
   function renderBody() {
     if (showHelp) return renderHelp();
     switch (screen) {
@@ -1608,6 +1857,10 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
         return renderConfirm();
       case 'output':
         return renderOutput();
+      case 'projects':
+        return renderProjects();
+      case 'addProject':
+        return renderAddProject();
       case 'note':
         return renderNote();
     }
@@ -1636,7 +1889,7 @@ export function App({ manager, initialRunId, initialTheme }: TuiProps) {
   );
 }
 
-export async function startTui(manager: CaseManager, opts: { runId?: string } & Record<string, unknown> = {}): Promise<void> {
+export async function startTui(manager: CaseManager | null, opts: { runId?: string } & Record<string, unknown> = {}): Promise<void> {
   const out = (opts.stdout as { write: (chunk: string) => unknown } | undefined) ?? process.stdout;
   const renderOpts: Record<string, unknown> = { patchConsole: false, exitOnCtrlC: false };
   if (opts.stdout) renderOpts.stdout = opts.stdout;
@@ -1646,7 +1899,12 @@ export async function startTui(manager: CaseManager, opts: { runId?: string } & 
   out.write('\x1b[?1049h');
   try {
     const instance = render(
-      <App manager={manager} initialRunId={opts.runId as string | undefined} initialTheme={opts.theme as string | undefined} />,
+      <App
+        manager={manager}
+        initialRunId={opts.runId as string | undefined}
+        initialTheme={opts.theme as string | undefined}
+        registryHome={opts.registryHome as string | undefined}
+      />,
       renderOpts as never,
     );
     await instance.waitUntilExit();

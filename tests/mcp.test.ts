@@ -11,6 +11,9 @@ const repoRoot = join(import.meta.dirname, '..');
 const serverJs = join(repoRoot, 'dist', 'mcp', 'server.js');
 const cliJs = join(repoRoot, 'dist', 'cli', 'main.js');
 
+// Keep CLI runs out of the real user-level project registry.
+process.env.CASEMANAGER_HOME ??= mkdtempSync(join(tmpdir(), 'casemanager-home-'));
+
 interface JsonRpcResponse {
   jsonrpc: string;
   id?: number | string;

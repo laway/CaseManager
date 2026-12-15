@@ -9,6 +9,8 @@ import { startWebServer, type WebServerHandle } from '../src/web/server.ts';
 
 // The passive update check must not reach the network during tests.
 process.env.CASEMANAGER_NO_UPDATE_CHECK = '1';
+// Keep CLI runs out of the real user-level project registry.
+process.env.CASEMANAGER_HOME ??= mkdtempSync(join(tmpdir(), 'casemanager-home-'));
 
 const repoRoot = join(import.meta.dirname, '..');
 const cliJs = join(repoRoot, 'dist', 'cli', 'main.js');

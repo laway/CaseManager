@@ -10,6 +10,9 @@ const repoRoot = join(import.meta.dirname, '..');
 const cliJs = join(repoRoot, 'dist', 'cli', 'main.js');
 const serverJs = join(repoRoot, 'dist', 'mcp', 'server.js');
 
+// Keep CLI runs out of the real user-level project registry.
+process.env.CASEMANAGER_HOME ??= mkdtempSync(join(tmpdir(), 'casemanager-home-'));
+
 function runCli(args: string[], cwd: string) {
   const res = spawnSync(process.execPath, [cliJs, ...args], { cwd, encoding: 'utf8' });
   assert.equal(res.status, 0, `casemanager ${args.join(' ')} failed: ${res.stderr}`);

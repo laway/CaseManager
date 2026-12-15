@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { CaseManager, deriveCaseStatus, formatStepProgress, summarizeRun, type RunSummary } from '../core/manager.js';
+import { rememberProject } from '../core/projects.js';
 import { INSTALL_COMMAND, checkForUpdate } from '../core/update.js';
 import type { Status, TestRun } from '../core/types.js';
 
@@ -90,7 +91,15 @@ program
   .option('--project <path>', 'project root containing .casemanager/ (overrides CASEMANAGER_PROJECT and walk-up discovery)');
 
 function getManager(): CaseManager {
-  return CaseManager.open({ project: program.opts<{ project?: string }>().project });
+  const manager = CaseManager.open({ project: program.opts<{ project?: string }>().project });
+  // Every CLI-opened project joins the user-level registry the TUI picker
+  // browses. Best-effort: a read-only home folder must not break the command.
+  try {
+    rememberProject(manager.projectRoot);
+  } catch {
+    // Registry is a convenience listing only; the command still works.
+  }
+  return manager;
 }
 
 program
@@ -100,6 +109,11 @@ program
   .action((pathArg: string | undefined) => {
     const target = resolve(pathArg ?? program.opts<{ project?: string }>().project ?? process.cwd());
     const { sampleCase } = CaseManager.initProject(target);
+    try {
+      rememberProject(target);
+    } catch {
+      // Registry is a convenience listing only; init still succeeded.
+    }
     console.log(`Initialized ${join(target, '.casemanager')}`);
     console.log(`Sample case: ${sampleCase.id} (${join(target, '.casemanager', 'cases', `${sampleCase.id}.json`)})`);
     console.log('Warning: step command output is stored in these JSON files - never run a step that prints secrets.');
@@ -537,8 +551,20 @@ program
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       throw new Error('The TUI needs a real terminal (stdin/stdout is not a TTY). Use the CLI commands instead: casemanager case list, casemanager run show <runId>, casemanager mark ..., casemanager execute ...');
     }
+    // Launched outside any project (and with no explicit --project): start
+    // with no active project and land on the project picker, so one TUI
+    // instance can browse every remembered project. An explicit --project
+    // (flag or CASEMANAGER_PROJECT) or --run keeps the old fail-fast error.
+    let manager: CaseManager | null = null;
+    try {
+      manager = getManager();
+    } catch (err) {
+      const explicit = program.opts<{ project?: string }>().project ?? process.env.CASEMANAGER_PROJECT;
+      if (explicit || opts.run) throw err;
+      manager = null;
+    }
     const { startTui } = await import('../tui/app.js');
-    await startTui(getManager(), { runId: opts.run, theme: opts.theme });
+    await startTui(manager, { runId: opts.run, theme: opts.theme });
   });
 
 program
