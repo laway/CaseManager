@@ -4,7 +4,9 @@
 
 ![Node >= 22](https://img.shields.io/badge/Node-%3E%3D22-339933) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
-![CaseManager TUI - test runs list](docs/images/tui-runs.png)
+![TUI demo: ticking run and case preconditions with Space, running the gated command step with r/y, and marking steps passed with p until the run completes](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-tui.gif)
+
+![CaseManager TUI - test runs list](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-runs.png)
 
 ## The idea
 
@@ -48,11 +50,11 @@ The same core powers four front-ends - a full-screen TUI, a web UI, a scriptable
 - **Run statistics** - `casemanager run stats` (CLI) and `get_run_statistics` (MCP) aggregate runs into totals by status, case/step counts with pass rates over terminal results, and per-case tallies (appearances, status counts, last result, flaky flag when a case both passed and failed). `--since <sha>` limits the report to runs created at/after a commit - those whose recorded base commit is that commit or a descendant of it - with excluded runs counted by reason (no base commit, unresolvable, before the commit). Handy for release notes and Confluence reports.
 - **Full-screen TUI** - browse test runs and test cases from a top menu (Tab switches), open a run and work down its case list with `p`/`f` pass/fail keys (the cursor advances automatically), run command steps without leaving the terminal, tick precondition checklists with Space, duplicate runs with `d`. It watches the JSON files and reloads live when an agent, another CLI, or an editor changes them: an applied batch shows a one-line toast naming the first change (`marked by <executor>` when the file recorded one, else `changed externally`), the cursor stays on the same run/case/step across insertions, and `l` pauses following (the note, confirm and output screens pause automatically) until you resume. Run saves are serialized with a short-lived file lock, so the TUI, CLI, and an agent can mark the same run concurrently without losing updates (a lock left by a crashed process is taken over automatically).
 
-  ![CaseManager TUI - run setup preconditions and cases sections](docs/images/tui-cases.png)
+  ![CaseManager TUI - run setup preconditions and cases sections](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-cases.png)
 
 - **Web UI** - `casemanager web` serves the TUI's operations in the browser (default `http://127.0.0.1:3000`, loopback only unless `--host` says otherwise): browse runs and cases, create and duplicate runs, mark steps and cases with notes, tick preconditions, and run command steps behind a confirmation dialog that shows the exact command. It reloads live when the JSON files change, and carries the same nine themes plus compact/wrap toggles. Built on `node:http` alone - no new dependency.
 
-  ![CaseManager web UI - run setup preconditions and cases](docs/images/web-ui.png)
+  ![CaseManager web UI - run setup preconditions and cases](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-ui.png)
 
 - **CLI for scripts and CI** - every operation is a command with `--json` output; `execute` exits with code 2 when a step command fails, so pipelines can gate on results without parsing output. `casemanager watch <runId>` blocks until a run completes (however it was marked) and prints its summary as JSON (exit 2 on `--timeout`) - handy for scripts and background agents waiting on a human-driven run.
 - **MCP server for agents** - `casemanager-mcp` exposes the same operations as 15 tools (create cases, create runs, check preconditions, execute confirmed commands, record results, summarize), and sends a `casemanager/run_completed` notification to the connected client when a run finishes. Register it once - globally or per project - and your coding agent can author and execute tests alongside the code it writes. Without `--project` it infers the project by walking up from its working directory and stays up even before that folder is initialized: tool calls report `casemanager init` until you run it there, then start working with no restart. An explicit `--project` still fails fast if the path is wrong.
@@ -60,7 +62,7 @@ The same core powers four front-ends - a full-screen TUI, a web UI, a scriptable
 - **TUI themes and readability** - nine themes (`dark` default, `light`, `high-contrast`, `colourblind-safe`, `solarized-dark`, `solarized-light`, `nord`, `dracula`, `catppuccin`) selected by the `tuiTheme` config key, the `CASEMANAGER_TUI_THEME` env var, or `casemanager tui --theme`, and cycled live in the TUI with `t` - the `t` key and the web theme picker save the pick to `config.json`, so the next run starts in it. Statuses always carry a shape and a text label (`+ [PASS]`, `x [FAIL]`, `! [BLOCK]`, `. [PEND]`, `- [SKIP]`), never colour alone. Small terminals (under 100x28) get a compact layout automatically - tighter padding, no redundant project lines, the footer hints keep the whole bottom row - and `c` overrides it; `w` toggles wrapping of long expected/action text on detail screens. Wide terminals (120+ columns, non-compact) split the list screens in two: the highlighted run (counts, base commit, first pending case) or case steps preview on the right and follow the cursor - no extra keys.
 - **Multi-project** - install the tool once per machine; each project just gets its own `.casemanager/` folder, discovered automatically from any subdirectory. One TUI instance browses them all: every `casemanager init` and CLI/TUI open remembers the project in a user-level registry (`~/.casemanager/projects.json`; `CASEMANAGER_HOME` overrides the folder), `o` in the TUI opens the project picker and Enter switches in place, `a` in the picker adds a folder by path, folders that move or vanish drop out of the list, and launching `casemanager tui` outside any project lands straight on the picker.
 
-  ![CaseManager TUI - case detail with precondition checklist and steps sections](docs/images/tui-detail.png)
+  ![CaseManager TUI - case detail with precondition checklist and steps sections](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-detail.png)
 
 ## Use cases
 
@@ -78,7 +80,7 @@ Requires Node >= 22. Install once per machine from npm - no clone needed:
 npm install -g @alexlaway/casemanager
 ```
 
-This puts `casemanager` and `casemanager-mcp` on your PATH. Prefer a global install if an agent will use the MCP server (it launches `casemanager-mcp` by name; see the [tutorial](tutorial.md)). For a quick one-off, skip installing and run it on demand instead:
+This puts `casemanager` and `casemanager-mcp` on your PATH. Prefer a global install if an agent will use the MCP server (it launches `casemanager-mcp` by name; see the [tutorial](https://github.com/laway/CaseManager/blob/main/tutorial.md)). For a quick one-off, skip installing and run it on demand instead:
 
 ```powershell
 npx @alexlaway/casemanager --help
@@ -96,10 +98,16 @@ casemanager tui        # or: casemanager web  (same operations at http://127.0.0
 
 Commit `.casemanager/` and your test evidence travels with the code.
 
+The same loop from the shell - a gated command step refuses until its preconditions are checked, then runs and records its output as evidence:
+
+![CLI demo: creating a run, the gated command step refusing while preconditions are unchecked, checking them, executing the step, marking and finishing the run, and the git diff of the resulting JSON](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-cli.gif)
+
+Want to see a finished run before installing anything? [`examples/demo-project`](https://github.com/laway/CaseManager/tree/main/examples/demo-project) carries a completed run - [`Demo: completed sample run`](https://github.com/laway/CaseManager/blob/main/examples/demo-project/.casemanager/runs/2026-12-15t114845-302f2c.json) - with every case passed, including the command steps gated by preconditions.
+
 ## Documentation
 
-- **[Tutorial](tutorial.md)** - step-by-step: setting CaseManager up in a project (including MCP registration for your agent), then the everyday loop of authoring cases, creating runs, executing, and marking results.
-- **[Verification](docs/verification.md)** - how this release was tested.
+- **[Tutorial](https://github.com/laway/CaseManager/blob/main/tutorial.md)** - step-by-step: setting CaseManager up in a project (including MCP registration for your agent), then the everyday loop of authoring cases, creating runs, executing, and marking results.
+- **[Verification](https://github.com/laway/CaseManager/blob/main/docs/verification.md)** - how this release was tested.
 
 ## Development
 
@@ -113,4 +121,4 @@ Layout: `src/core/` holds all domain logic (schemas, JSON store, facade, command
 
 ## License
 
-MIT - see [LICENSE](LICENSE).
+MIT - see [LICENSE](https://github.com/laway/CaseManager/blob/main/LICENSE).

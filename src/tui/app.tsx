@@ -560,14 +560,18 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
    * Switch the whole session to another project in place: validate its
    * config first (a bad project leaves the current one untouched), remember
    * it in the registry, then reset every per-project cursor/screen to a
-   * fresh boot on the new project. Display settings (theme/wrap/compact)
-   * stay with the session; `t` from now on saves to the new project.
+   * fresh boot on the new project. The theme re-resolves from the new
+   * project's saved config (explicit --theme / env still win), so a picker
+   * launch starts in the picked project's theme instead of the boot
+   * default; wrap/compact stay with the session, and `t` from now on saves
+   * to the new project.
    */
   function switchToProject(root: string): boolean {
     let next: CaseManager;
+    let nextConfig: ReturnType<CaseManager['loadConfig']>;
     try {
       next = new CaseManager(root);
-      next.loadConfig();
+      nextConfig = next.loadConfig();
     } catch (err) {
       setError(errorMessage(err));
       return false;
@@ -582,6 +586,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     const nextIdx = known.findIndex((p) => sameProjectPath(p.path, root));
     setSelectedProjectIdx(nextIdx > 0 ? nextIdx : 0);
     setManager(next);
+    setThemeName(resolveThemeName({ explicit: initialTheme, env: process.env[TUI_THEME_ENV], config: nextConfig.tuiTheme }));
     const nextBoot = loadBoot(next);
     setRunsList(nextBoot.runs);
     setGlobalCases(nextBoot.cases);

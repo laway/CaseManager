@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "id": "2026-12-15t114845-302f2c",
+  "title": "Demo: completed sample run",
+  "status": "completed",
+  "createdAt": "2026-12-15T11:48:45.032Z",
+  "finishedAt": "2026-12-15T11:48:54.844Z",
+  "baseCommit": "a862747",
+  "preconditions": [
+    {
+      "id": "p1",
+      "text": "Demo environment is ready"
+    }
+  ],
+  "preconditionChecks": {
+    "p1": {
+      "checkedBy": "demo",
+      "checkedAt": "2026-12-15T11:48:52.059Z"
+    }
+  },
+  "cases": [
+    {
+      "caseId": "demo-command-step-gated-by-preconditions",
+      "titleSnapshot": "Demo: command step gated by preconditions",
+      "suite": "demo",
+      "tags": [
+        "manual",
+        "preconditions"
+      ],
+      "preconditions": [
+        {
+          "id": "server",
+          "text": "Demo server is reachable"
+        },
+        {
+          "id": "p2",
+          "text": "Test account is signed in"
+        }
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Confirm the workspace folder is visible",
+          "expected": "The .casemanager folder is visible"
+        },
+        {
+          "id": "s2",
+          "action": "Run the demo command step",
+          "expected": "Output contains: precondition demo ran",
+          "command": "node -e \"console.log('precondition demo ran')\""
+        }
+      ]
+    },
+    {
+      "caseId": "open-the-settings-page",
+      "titleSnapshot": "Open the settings page",
+      "suite": "demo",
+      "tags": [
+        "manual"
+      ],
+      "preconditions": [
+        {
+          "id": "p1",
+          "text": "A logged-in browser session"
+        }
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Navigate to Settings"
+        },
+        {
+          "id": "s2",
+          "action": "Confirm the profile section is visible"
+        }
+      ]
+    },
+    {
+      "caseId": "sample-verify-the-workspace-is-reachable",
+      "titleSnapshot": "Sample: verify the workspace is reachable",
+      "suite": "sample",
+      "tags": [
+        "smoke"
+      ],
+      "preconditions": [
+        {
+          "id": "p1",
+          "text": "Node.js is on PATH"
+        }
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "action": "Open any editor and confirm this project folder exists",
+          "expected": "The .casemanager folder is visible"
+        },
+        {
+          "id": "s2",
+          "action": "Run the sample command step",
+          "expected": "Output contains: casemanager sample ok",
+          "command": "node -e \"console.log('casemanager sample ok')\""
+        }
+      ]
+    }
+  ],
+  "executions": {
+    "demo-command-step-gated-by-preconditions": {
+      "note": "",
+      "executor": "demo",
+      "steps": {
+        "s1": {
+          "status": "passed",
+          "note": "Completed demo run (T2): folder visible.",
+          "updatedAt": "2026-12-15T11:48:54.149Z"
+        },
+        "s2": {
+          "status": "passed",
+          "note": "Completed demo run (T2).",
+          "updatedAt": "2026-12-15T11:48:54.402Z",
+          "commandRun": {
+            "command": "node -e \"console.log('precondition demo ran')\"",
+            "exitCode": 0,
+            "durationMs": 74,
+            "timedOut": false,
+            "outputTruncated": false,
+            "output": "precondition demo ran\n",
+            "confirmed": true,
+            "ranAt": "2026-12-15T11:48:54.399Z"
+          }
+        }
+      },
+      "preconditions": {
+        "server": {
+          "checkedBy": "demo",
+          "checkedAt": "2026-12-15T11:48:52.936Z"
+        },
+        "p2": {
+          "checkedBy": "demo",
+          "checkedAt": "2026-12-15T11:48:53.112Z"
+        }
+      }
+    },
+    "open-the-settings-page": {
+      "note": "",
+      "executor": "demo",
+      "steps": {
+        "s1": {
+          "status": "passed",
+          "note": "Completed demo run (T2).",
+          "updatedAt": "2026-12-15T11:48:54.567Z"
+        },
+        "s2": {
+          "status": "passed",
+          "note": "Completed demo run (T2).",
+          "updatedAt": "2026-12-15T11:48:54.844Z"
+        }
+      },
+      "preconditions": {
+        "p1": {
+          "checkedBy": "demo",
+          "checkedAt": "2026-12-15T11:48:53.286Z"
+        }
+      }
+    },
+    "sample-verify-the-workspace-is-reachable": {
+      "note": "",
+      "executor": "demo",
+      "steps": {
+        "s1": {
+          "status": "passed",
+          "note": "Completed demo run (T2): folder visible.",
+          "updatedAt": "2026-12-15T11:48:53.713Z"
+        },
+        "s2": {
+          "status": "passed",
+          "note": "Completed demo run (T2).",
+          "updatedAt": "2026-12-15T11:48:53.978Z",
+          "commandRun": {
+            "command": "node -e \"console.log('casemanager sample ok')\"",
+            "exitCode": 0,
+            "durationMs": 77,
+            "timedOut": false,
+            "outputTruncated": false,
+            "output": "casemanager sample ok\n",
+            "confirmed": true,
+            "ranAt": "2026-12-15T11:48:53.972Z"
+          }
+        }
+      },
+      "preconditions": {
+        "p1": {
+          "checkedBy": "demo",
+          "checkedAt": "2026-12-15T11:48:53.498Z"
+        }
+      }
+    }
+  }
+}

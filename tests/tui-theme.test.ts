@@ -9,6 +9,7 @@ import React from 'react';
 import { render } from 'ink';
 import { App } from '../src/tui/app.tsx';
 import { CaseManager } from '../src/core/manager.ts';
+import { rememberProject } from '../src/core/projects.ts';
 import { ConfigSchema, DEFAULT_CONFIG } from '../src/core/types.ts';
 import {
   RUN_STATUS_SHAPES,
@@ -34,7 +35,7 @@ function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b\][^\x07]*\x07/g, '');
 }
 
-test('themes: every theme defines all status colours, passed/failed/blocked differ, non-dark themes paint a background', () => {
+test('themes: every theme defines all status colours, passed/failed/blocked differ, every theme paints a background', () => {
   for (const name of TUI_THEME_NAMES) {
     const theme = THEMES[name];
     assert.equal(theme.name, name);
@@ -43,16 +44,17 @@ test('themes: every theme defines all status colours, passed/failed/blocked diff
     }
     const core = [theme.status.passed, theme.status.failed, theme.status.blocked];
     assert.equal(new Set(core).size, 3, `${name}: passed/failed/blocked colours must differ`);
-    if (name !== 'dark') assert.ok(theme.background, `${name} must paint its own background to stay legible`);
+    assert.ok(theme.background, `${name} must paint its own background to stay legible on any terminal`);
+    assert.ok(theme.foreground, `${name} must define its own foreground, not inherit the terminal default`);
   }
   const colourblind = Object.values(THEMES['colourblind-safe'].status);
   assert.equal(new Set(colourblind).size, 5, 'colourblind-safe statuses must all differ in colour too');
   assert.equal(TUI_THEME_NAMES.length, 9);
-  const backgrounds = TUI_THEME_NAMES.filter((n) => n !== 'dark').map((n) => THEMES[n].background);
-  assert.equal(new Set(backgrounds).size, backgrounds.length, 'every non-dark theme paints a different background');
+  const backgrounds = TUI_THEME_NAMES.map((n) => THEMES[n].background);
+  assert.equal(new Set(backgrounds).size, backgrounds.length, 'every theme paints a different background');
   for (const name of TUI_THEME_NAMES) {
     assert.equal(THEMES[name].name, name);
-    assert.ok(THEMES[name].foreground !== THEMES[name].background || name === 'dark', `${name} foreground differs from its background`);
+    assert.ok(THEMES[name].foreground !== THEMES[name].background, `${name} foreground differs from its background`);
   }
 });
 
@@ -234,6 +236,23 @@ test('TUI themes: t persists the picked theme to config so the next run starts i
     await restarted.waitUntil(() => stripAnsi(restarted.captured()).includes('· light'), 'restarted TUI starts in the saved light theme');
   } finally {
     await restarted.quit();
+  }
+});
+
+test('TUI themes: picking a project on a picker launch applies its saved config theme', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-theme-picker-'));
+  const home = mkdtempSync(join(tmpdir(), 'casemanager-theme-picker-home-'));
+  const { manager } = CaseManager.initProject(dir);
+  manager.createRun({ title: 'Picker theme run' });
+  manager.store.saveConfig({ ...manager.loadConfig(), tuiTheme: 'nord' });
+  rememberProject(dir, { homeDir: home });
+
+  const driven = startDrivenApp(React.createElement(App, { manager: null, registryHome: home }), 110, 35);
+  try {
+    await driven.waitUntil(() => stripAnsi(driven.captured()).includes('Projects'), 'picker launch lands on the project picker');
+    await driven.sendAndWait('\r', '· nord', 'picked project starts in its saved nord theme, not the boot default');
+  } finally {
+    await driven.quit();
   }
 });
 
