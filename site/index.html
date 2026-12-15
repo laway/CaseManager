@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CaseManager - test cases and runs as JSON in your repo</title>
+  <meta name="description" content="Your agent drafts test cases, executes command steps and records step-level evidence over MCP - and you review the JSON diff. No server, no account, no database.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <nav aria-label="Links">
+      <a href="https://github.com/laway/CaseManager">GitHub</a>
+      <a href="https://www.npmjs.com/package/@alexlaway/casemanager">npm</a>
+      <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">Tutorial</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>CaseManager</h1>
+    <p class="lede">Your agent drafts test cases, executes command steps, and records
+      step-level evidence over MCP - and you review the JSON diff, like any other
+      change in git. Test documentation lives next to the code it describes, not
+      in a wiki, a spreadsheet, or a tool with its own login and database.</p>
+    <p>Requires <strong>Node &ge; 22</strong>. No server, no account, and no
+      database to host: everything is committable JSON in one
+      <code>.casemanager/</code> folder in your project.</p>
+
+    <section aria-labelledby="demos">
+      <h2 id="demos">See it in 30 seconds</h2>
+      <figure>
+        <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-tui.gif"
+             alt="TUI demo: ticking run and case preconditions with Space, running the gated command step with r/y, and marking steps passed with p until the run completes"
+             width="900" height="506">
+        <figcaption>The terminal UI: tick preconditions, run the gated command
+          step, mark steps passed until the run completes.</figcaption>
+      </figure>
+      <figure>
+        <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-cli.gif"
+             alt="CLI demo: creating a run, the gated command step refusing while preconditions are unchecked, checking them, executing the step, marking and finishing the run, and the git diff of the resulting JSON"
+             width="900" height="506">
+        <figcaption>The same loop from the shell, closing on the
+          <code>git diff</code> of the run file - the evidence, in git.</figcaption>
+      </figure>
+      <p>Want a finished run before installing anything?
+        <a href="https://github.com/laway/CaseManager/tree/main/examples/demo-project">The bundled demo project</a>
+        carries a <a href="https://github.com/laway/CaseManager/blob/main/examples/demo-project/.casemanager/runs/2026-12-15t114845-302f2c.json">completed sample run</a>,
+        every case passed, including the command steps gated by preconditions.</p>
+    </section>
+
+    <section aria-labelledby="try-it">
+      <h2 id="try-it">Try it in one command</h2>
+      <pre><code>npm install -g @alexlaway/casemanager
+casemanager init</code></pre>
+      <p>Prefer no install? <code>npx @alexlaway/casemanager --help</code> runs it
+        on demand. Then open the same files in the TUI or the browser:</p>
+      <pre><code>casemanager tui        # or: casemanager web</code></pre>
+      <p>Commit <code>.casemanager/</code> and your test evidence travels with the code.</p>
+    </section>
+
+    <section aria-labelledby="for-agents">
+      <h2 id="for-agents">Give your coding agent the test record</h2>
+      <p>Register the MCP server once, globally, with no <code>--project</code> -
+        it finds the project from the folder your agent launches it in, and one
+        registration serves every project:</p>
+      <pre><code>{
+  "mcpServers": {
+    "casemanager": {
+      "command": "casemanager-mcp",
+      "args": []
+    }
+  }
+}</code></pre>
+      <p>On Windows the binary needs a <code>cmd /c</code> wrapper - the
+        <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">tutorial</a>
+        has the per-client forms. The agent gets 15 tools to create cases and
+        runs, check preconditions, execute confirmed commands, and record
+        results - and a notification when a run completes.</p>
+    </section>
+
+    <section aria-labelledby="what-you-get">
+      <h2 id="what-you-get">What you get</h2>
+      <ul>
+        <li><strong>Committable JSON storage</strong> - cases and runs as plain
+          files in your repo; git history of the files is the evidence history.</li>
+        <li><strong>Precondition checklists</strong> - run-level and per-case
+          setup items ticked off per run. Command steps refuse to run until
+          they are checked; the captured output is stored with exit code and
+          duration, and never auto-marks a step.</li>
+        <li><strong>One core, four front-ends</strong> - a full-screen TUI, a
+          web UI, a scriptable CLI, and an MCP server all operate on the same
+          files the same way. Statuses derive from stored step results, so the
+          summary can never disagree with the details.</li>
+        <li><strong>Runs snapshot their cases</strong> - editing a case later
+          never rewrites what a past run actually tested.</li>
+        <li><strong>Nothing to migrate or host</strong> - if your cases fit on
+          a page each, they probably belong in the repo.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="screenshots">
+      <h2 id="screenshots">Screenshots</h2>
+      <figure>
+        <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-runs.png"
+             alt="CaseManager TUI - test runs list" width="900" height="506" loading="lazy">
+        <figcaption>Test runs list in the TUI.</figcaption>
+      </figure>
+      <figure>
+        <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-ui.png"
+             alt="CaseManager web UI - run setup preconditions and cases" width="900" height="506" loading="lazy">
+        <figcaption>The web UI: run setup preconditions and cases in the browser.</figcaption>
+      </figure>
+    </section>
+  </main>
+
+  <footer>
+    <p>MIT licensed.
+      <a href="https://github.com/laway/CaseManager">github.com/laway/CaseManager</a> -
+      <a href="https://www.npmjs.com/package/@alexlaway/casemanager">@alexlaway/casemanager on npm</a> -
+      <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">tutorial</a></p>
+  </footer>
+</body>
+</html>

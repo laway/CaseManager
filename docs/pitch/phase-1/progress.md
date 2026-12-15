@@ -4,7 +4,7 @@
 
 Threads: pitch — Phase 1 · msg_01M9WQ6SYEN3BBMZ54PVTPTRD5; pitch — Phase 1 · GATE 1 · msg_01M9WQ6VX4N0MVYXFTH8KQ0NX3
 Base commit: 497f9e2
-Last unit commit: pitch squash commit (see git log)
+Last unit commit: see git log
 
 ## Gates
 
@@ -21,7 +21,7 @@ Last unit commit: pitch squash commit (see git log)
 - T1 landing metadata and links — Depends on: none · Guided review: skipped 2026-12-15 — trivial (package.json metadata + README links, no product code) · not shown: docs/pitch/phase-1/checks.md
 - T2 completed demo run — Depends on: T1 · Guided review: skipped 2026-12-15 — trivial (tool-generated run JSON + README pointer, no product code) · not shown: docs/pitch/phase-1/checks.md
 - T3 two demo recordings, CLI and TUI (owner Linux laptop) — Depends on: T2 · Guided review: skipped 2026-12-15 — trivial (recorded assets + README embeds, no product code) · scripts and storyboards landed earlier; owner recordings reviewed and embedded 2026-12-15 - see Carryover
-- T4 landing-page website — Depends on: T3, T1
+- T4 landing-page website — Depends on: T3, T1 · Guided review: skipped 2026-12-15 — trivial (static site + Pages workflow + homepage, no product code) · not shown: docs/pitch/phase-1/checks.md
 
 ## Carryover
 
@@ -42,3 +42,6 @@ Last unit commit: pitch squash commit (see git log)
 - TUI recording theme (2026-12-15, owner request): `record-demo-tui.sh` launches `casemanager tui --theme colourblind-safe` in both scripted and manual modes - its explicit light-on-dark colours stay readable in the cast on terminals whose default foreground is black-on-dark (Bazzite). The demo config itself is unchanged (no `tuiTheme`), so the CLI recording is unaffected.
 - T3 recordings reviewed 2026-12-15 (owner captures in commit `2606783`: both `.cast`, `.gif` and poster frames under `docs/images/`): every storyboard beat verified in the stripped cast output - CLI refusal -> precondition checks -> gated execute -> marks -> finish -> `git diff --stat`; TUI colourblind-safe throughout, Space ticks, `r`/`y` command output, `p` marks to completed. README now embeds the TUI GIF at the top and the CLI GIF by the quick start, each with alt text; both raw URLs return HTTP 200. Deviations from the 30-45 s target: CLI 29.6 s cast (28.7 s GIF, at target), TUI 24.1 s cast (27.1 s GIF, under target) - embedded as recorded, owner may call for a slower TUI re-record at GATE 2. TUI frames carry the tmux status bar at the foot.
 - Next: T3 closed pending GATE 2 look approval; build T4 (landing-page website embedding both recordings).
+- T4 landed 2026-12-15: `site/index.html` + `site/style.css` (one static page, no JavaScript/framework/build step; pitch line, both demo GIFs, install and global MCP snippets, feature list, two screenshots, GitHub/npm/tutorial/demo-run links, Node >= 22 stated) and `.github/workflows/pages.yml` publishing only `site/`; `package.json` homepage is now the Pages URL. All images/demos are absolute `raw.githubusercontent.com` URLs. Checks in `checks.md`: site contract, 8/8 GitHub links HTTP 200, local serve 200s with traversal 404, pack list unchanged, `npm test` 106/106 (step 4: no new unit tests - no `src/` touched, the site has no logic).
+- Not verifiable from here: the live Pages URL (needs the owner's push of this commit plus enabling the Pages Actions source in repo settings) and the Pages homepage on npm (needs the next publish; published 0.5.0 still shows the repo URL). GATE 2 look approval for T3 recordings and the T4 page is still the owner's.
+- Next: step 6 (happy-flow CaseManager cases + run for GATE 2), then report implementation complete and stop at GATE 2.
