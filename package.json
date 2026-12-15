@@ -2,6 +2,27 @@
   "name": "@alexlaway/casemanager",
   "version": "0.4.0",
   "description": "Console test case / test run manager: committable JSON storage, CLI, MCP server, TUI and web UI",
+  "author": "alexlaway",
+  "keywords": [
+    "test-cases",
+    "test-runs",
+    "test-management",
+    "mcp",
+    "model-context-protocol",
+    "ai-agent",
+    "cli",
+    "tui",
+    "qa",
+    "testing"
+  ],
+  "homepage": "https://github.com/laway/CaseManager",
+  "bugs": {
+    "url": "https://github.com/laway/CaseManager/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/laway/CaseManager.git"
+  },
   "type": "module",
   "bin": {
     "casemanager": "dist/cli/main.js",
