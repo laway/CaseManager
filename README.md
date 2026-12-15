@@ -4,6 +4,8 @@
 
 ![Node >= 22](https://img.shields.io/badge/Node-%3E%3D22-339933) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
+![TUI demo: ticking run and case preconditions with Space, running the gated command step with r/y, and marking steps passed with p until the run completes](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-tui.gif)
+
 ![CaseManager TUI - test runs list](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-runs.png)
 
 ## The idea
@@ -95,6 +97,10 @@ casemanager tui        # or: casemanager web  (same operations at http://127.0.0
 ```
 
 Commit `.casemanager/` and your test evidence travels with the code.
+
+The same loop from the shell - a gated command step refuses until its preconditions are checked, then runs and records its output as evidence:
+
+![CLI demo: creating a run, the gated command step refusing while preconditions are unchecked, checking them, executing the step, marking and finishing the run, and the git diff of the resulting JSON](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-cli.gif)
 
 Want to see a finished run before installing anything? [`examples/demo-project`](https://github.com/laway/CaseManager/tree/main/examples/demo-project) carries a completed run - [`Demo: completed sample run`](https://github.com/laway/CaseManager/blob/main/examples/demo-project/.casemanager/runs/2026-12-15t114845-302f2c.json) - with every case passed, including the command steps gated by preconditions.
 
