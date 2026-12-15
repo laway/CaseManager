@@ -11,6 +11,9 @@
 # completed (check with: casemanager --project records/demo-tui/project run show <run-id>).
 # Manual mode is the agreed fallback if scripted driving misbehaves: it prints the same key
 # list, then records `casemanager tui` directly while you press the keys from this header.
+# Both modes launch with `--theme colourblind-safe`: its explicit light-on-dark colours stay
+# readable in the cast on any terminal (the default dark theme inherits the terminal's
+# default foreground, which is black-on-dark on some terminals, e.g. Bazzite).
 #
 # Outputs (same names as the CLI demo): docs/images/demo-tui.cast, rendered .gif, poster.
 # Capture command in manual mode is built into the script; scripted mode records itself.
@@ -84,14 +87,14 @@ render() {
 if [[ "$MANUAL" -eq 1 ]]; then
   echo "Manual take: press the storyboard keys from the header of this script."
   echo "Recording $CAST - quit the TUI with q when the run shows completed."
-  asciinema rec --overwrite "$CAST" --command "casemanager tui"
+  asciinema rec --overwrite "$CAST" --command "casemanager tui --theme colourblind-safe"
   render
   echo "demo-tui manual drive finished: run $RUN_ID in $WORK"
   exit 0
 fi
 
 tmux kill-session -t "$SESSION" 2>/dev/null || true
-tmux new-session -d -s "$SESSION" -x 110 -y 32 -c "$WORK" "casemanager tui"
+tmux new-session -d -s "$SESSION" -x 110 -y 32 -c "$WORK" "casemanager tui --theme colourblind-safe"
 sleep 2
 
 asciinema rec --overwrite "$CAST" --command "tmux attach -t $SESSION" &
