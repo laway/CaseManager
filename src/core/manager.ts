@@ -818,6 +818,11 @@ export class CaseManager {
     return run;
   }
 
+  /** Permanently remove a run file (a mistaken or stale run). Case definitions are unaffected; snapshots live only in the run file. */
+  deleteRun(runId: string): void {
+    this.store.deleteRun(runId);
+  }
+
   /**
    * Resolve once the run's derived status is completed. Checks immediately,
    * then on run-file changes (fs.watch) with a poll fallback. With timeoutMs

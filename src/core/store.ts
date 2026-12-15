@@ -260,4 +260,11 @@ export class JsonStore {
     assertValidId(run.id, 'run id');
     atomicWriteJson(join(this.runsDir, `${run.id}.json`), run);
   }
+
+  deleteRun(id: string): void {
+    assertValidId(id, 'run id');
+    const path = join(this.runsDir, `${id}.json`);
+    if (!existsSync(path)) throw new Error(`Run "${id}" not found in ${this.runsDir}`);
+    rmSync(path);
+  }
 }

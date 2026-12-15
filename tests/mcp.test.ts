@@ -131,9 +131,17 @@ test('MCP server over stdio: initialize, tools/list, and a full case-run-mark lo
       'run_step_command',
       'set_precondition_checked',
       'finish_run',
+      'delete_run',
     ]) {
       assert.ok(tools.includes(expected), `tools/list must include ${expected}`);
     }
+    // The two aggregate tools must point at each other, so an agent asked
+    // for 'stats' lands on get_run_statistics, not the quick overview.
+    const descriptions = new Map(
+      (listRes.result as { tools: Array<{ name: string; description?: string }> }).tools.map((t) => [t.name, t.description ?? '']),
+    );
+    assert.match(descriptions.get('get_run_statistics') ?? '', /get_project_summary instead/);
+    assert.match(descriptions.get('get_project_summary') ?? '', /get_run_statistics instead/);
 
     const created = (await client.callTool('create_case', {
       title: 'MCP case',
@@ -221,6 +229,44 @@ test('MCP server sends a run_completed notification when a run completes externa
     const params = hit.params as { status: string; summary: { counts: Record<string, number> } };
     assert.equal(params.status, 'completed');
     assert.equal(params.summary.counts.passed, 1);
+  } finally {
+    client.close();
+  }
+});
+
+test('MCP delete_run: preview without confirm deletes nothing, confirm deletes, unknown run errors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casemanager-mcp-delete-run-'));
+  const { manager } = CaseManager.initProject(dir);
+  const c = manager.createCase({ title: 'Delete run case', steps: [{ action: 'Only step' }] });
+  const run = manager.createRun({ caseIds: [c.id] });
+  const runFile = join(dir, '.casemanager', 'runs', `${run.id}.json`);
+
+  const client = new McpClient(dir);
+  try {
+    const initRes = await client.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'casemanager-test', version: '0' },
+    });
+    assert.ok(initRes.result);
+    client.notify('notifications/initialized');
+
+    const preview = (await client.callTool('delete_run', { runId: run.id, confirm: false })) as {
+      requiresConfirmation: boolean;
+      runId: string;
+      action: string;
+    };
+    assert.deepEqual(preview, { requiresConfirmation: true, runId: run.id, action: 'delete_run' });
+    assert.ok(existsSync(runFile), 'preview must not delete the run file');
+    assert.equal(manager.getRun(run.id).id, run.id);
+
+    const deleted = (await client.callTool('delete_run', { runId: run.id, confirm: true })) as { deleted: string };
+    assert.deepEqual(deleted, { deleted: run.id });
+    assert.equal(existsSync(runFile), false);
+    assert.throws(() => manager.getRun(run.id), /not found/);
+    assert.equal(manager.getCase(c.id).id, c.id, 'case definition survives run deletion');
+
+    await assert.rejects(client.callTool('delete_run', { runId: 'no-such-run', confirm: true }), /not found/);
   } finally {
     client.close();
   }

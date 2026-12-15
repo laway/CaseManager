@@ -62,6 +62,21 @@ test('createRun snapshots cases; later case edits and deletes do not rewrite the
   assert.equal(reloaded.cases[1]!.caseId, c2.id);
 });
 
+test('deleteRun removes the run file; getRun then throws not found and cases are unaffected', () => {
+  const { dir, manager, c1 } = setup();
+  const run = manager.createRun({ caseIds: [c1.id] });
+  const runFile = join(dir, '.casemanager', 'runs', `${run.id}.json`);
+  assert.ok(existsSync(runFile));
+
+  manager.deleteRun(run.id);
+
+  assert.equal(existsSync(runFile), false);
+  assert.throws(() => manager.getRun(run.id), /not found/);
+  assert.throws(() => manager.deleteRun(run.id), /not found/);
+  assert.deepEqual(manager.listRuns(), []);
+  assert.equal(manager.getCase(c1.id).id, c1.id);
+});
+
 test('createRun filters by suite/tags and rejects missing or empty selections', () => {
   const { manager, c1 } = setup();
   const bySuite = manager.createRun({ suite: 'auth' });

@@ -161,14 +161,18 @@ export function createMcpServer(managerOrResolve: CaseManager | (() => CaseManag
     };
   }
 
-  server.registerTool('get_project_summary', { description: `${scope} Return project totals: case counts by suite, run count and the last run summary.` }, async () =>
-    textResult(resolveManager().getSummary()),
+  server.registerTool(
+    'get_project_summary',
+    {
+      description: `${scope} Return a quick project overview: case counts by suite, run count and the last run summary. NOT statistics over recorded results - for stats, pass rates, flaky cases or trends since a commit use get_run_statistics instead.`,
+    },
+    async () => textResult(resolveManager().getSummary()),
   );
 
   server.registerTool(
     'get_run_statistics',
     {
-      description: `${scope} Return statistics over test runs: run counts by status, case/step totals with terminal pass rates, and per-case tallies (appearances, status counts, last result, flaky flag when both passed and failed were seen). Set sinceCommit to keep only runs whose baseCommit is that commit or a descendant of it in git history; excluded runs are reported by reason.`,
+      description: `${scope} Return statistics over recorded test-run results - use this when asked for stats or statistics, pass rates, flaky cases or progress since a commit: run counts by status, case/step totals with terminal pass rates, and per-case tallies (appearances, status counts, last result, flaky flag when both passed and failed were seen). Set sinceCommit to keep only runs whose baseCommit is that commit or a descendant of it in git history; excluded runs are reported by reason. For a quick overview only (suite totals, run count, last run) use get_project_summary instead.`,
       inputSchema: z.object({
         sinceCommit: z.string().min(1).optional(),
       }),
@@ -361,6 +365,20 @@ export function createMcpServer(managerOrResolve: CaseManager | (() => CaseManag
       inputSchema: z.object({ runId: z.string().min(1) }),
     },
     async ({ runId }) => textResult(resolveManager().finishRun(runId)),
+  );
+
+  server.registerTool(
+    'delete_run',
+    {
+      description: `${scope} Permanently delete a test run file (a mistaken or stale run that should be cleaned up). Case definitions are not affected. Requires confirm: true - without it, returns a preview and deletes nothing.`,
+      inputSchema: z.object({ runId: z.string().min(1), confirm: z.boolean().describe('Must be true to actually delete') }),
+    },
+    async ({ runId, confirm }) => {
+      resolveManager().getRun(runId);
+      if (!confirm) return textResult({ requiresConfirmation: true, runId, action: 'delete_run' });
+      resolveManager().deleteRun(runId);
+      return textResult({ deleted: runId });
+    },
   );
 
   return server;
