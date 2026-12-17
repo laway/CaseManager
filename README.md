@@ -2,7 +2,7 @@
 
 **Test cases and test runs as plain JSON files in your repo - browse, execute and mark them from a terminal TUI, a CLI, or an AI agent over MCP.**
 
-![Node >= 22](https://img.shields.io/badge/Node-%3E%3D22-339933) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg) [![laway/CaseManager MCP server](https://glama.ai/mcp/servers/laway/CaseManager/badges/score.svg)](https://glama.ai/mcp/servers/laway/CaseManager) [![CaseManager — listed on Serverdex](https://serverdex.io/brand/badge.svg)](https://serverdex.io/server/io-github-laway-casemanager?utm_source=badge) [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/laway/casemanager)
+![Node >= 22](https://img.shields.io/badge/Node-%3E%3D22-339933) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg) [![laway/CaseManager MCP server](https://glama.ai/mcp/servers/laway/CaseManager/badges/score.svg)](https://glama.ai/mcp/servers/laway/CaseManager) [![CaseManager — listed on Serverdex](https://serverdex.io/brand/badge.svg)](https://serverdex.io/server/io-github-laway-casemanager?utm_source=badge) [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/laway/casemanager) [![CaseManager MCP on mcprush](https://mcprush.com/badge/casemanager-mcp/score.svg)](https://mcprush.com/to/casemanager-mcp?ref=badge)
 
 ![TUI demo: ticking run and case preconditions with Space, running the gated command step with r/y, and marking steps passed with p until the run completes](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/demo-tui.gif)
 
