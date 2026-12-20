@@ -32,9 +32,9 @@ The same core powers four front-ends - a full-screen TUI, a web UI, a scriptable
   ```
 
 - **Manual steps with optional commands** - a step is read and judged by a person or agent; if it also carries a command, the command runs only after explicit confirmation and its captured output (truncated, with exit code and duration) is stored as evidence. Commands never auto-mark a step pass or fail.
-- **Comments, questions and agent hand-off** - store a comment or question on a run, or anchor it to a case or step (TUI `n`/`a` - on the case list they attach to the case, on the detail screen to the highlighted step; web "Add comment"/"Ask question" on the run, case or step, `casemanager comment add|list|resolve`, MCP `add_comment`/`resolve_comment`). Replying to a question resolves it. To hand a run to an agent, press `h` in the TUI or "Copy agent prompt" in the web UI (or `casemanager handoff <runId>`, MCP `get_run_handoff`): the prompt lists open comments, failed/blocked cases and asks it to answer, fix, or conclude the run. Whole cases can be marked pass/fail/block/skip from the list (TUI `p`/`f`/`b`/`s`).
+- **Comments, questions and agent hand-off** - anchor a comment or question to a run, case or step; failed/blocked marks open issues; hand a run to an agent with one key. See [Comments and live agent sessions](#comments-and-live-agent-sessions).
 - **Agent skill** - `skills/casemanager/SKILL.md` teaches a Claude Code agent how to operate CaseManager: authoring and running cases, working a live session with `casemanager listen`, answering comments, and the final pass. The npm package ships it: run `casemanager install-skill` and it installs into every AI coding tool it finds on this machine - Claude Code (`~/.claude/skills`), OpenCode (`~/.config/opencode/skills`), Codex CLI (`~/.codex/skills`), Cursor (`~/.cursor/skills`), Gemini CLI (`~/.gemini/skills`) and GitHub Copilot CLI (`~/.copilot/skills`). A tool counts as installed when its config folder exists or its command is on PATH; the others get nothing. `--list` shows what was detected and where files would go; `--harness claude,codex` (or `all`) picks tools explicitly; `--scope project` writes into the project's own folders (`.claude/skills`, `.opencode/skills`, `.agents/skills` for Codex, `.cursor/skills`, `.gemini/skills`, `.github/skills`); `--dir <path>` installs anywhere. Running it again always brings the installed copies up to date: a changed copy is replaced and the old one saved as `SKILL.md.bak`; `--keep` leaves changed copies alone. Paths follow each tool's docs as of December 2026 and may move - `--dir` is the escape hatch.
-- **Live agent session** - `casemanager listen <runId>` prints one line per event an agent should act on (on attach it first lists `PENDING` items - open comments, questions and issues from others that nobody has answered yet): `COMMENT` (new comment, question or reply from someone other than `--agent-name`, default `claude`), `COMMENT ... issue` (marking a step or case failed or blocked stores an open `issue` in the same thread, with the note as its text - reply to it like a question; passing or resetting the step closes it), `REQUESTED` (`h` in the TUI or "Send to agent" in the web UI), `SESSION-ENDED` (the last TUI/web session closed - do the final pass) and `NO-SESSION` (none started within `--start-timeout`). Run it under Claude Code's Monitor tool so each line wakes the agent, e.g. tell the agent: "Start the CaseManager web UI for run X in the background, monitor `casemanager listen X`, answer comments with `casemanager comment add --reply-to <id> --author claude`, and do a final pass on SESSION-ENDED." The agent cannot open the TUI for you - start it in your own terminal. Agent replies and marks recorded under its own name never wake it.
+- **Live agent session** - `casemanager listen <runId>` wakes an agent on each comment, issue or request. See [Comments and live agent sessions](#comments-and-live-agent-sessions).
 - **Precondition checklists** - a case carries setup items (`preconditions` in its JSON: a legacy free-text string, plain texts, or `{id, text}` items - all become one ordered list), snapshotted into each run like steps and ticked off per run (`[x]`/`[ ]`, with who/when recorded). A run can also carry its own setup checklist from creation (`run create --precondition ...`, repeatable). Step **commands** refuse to run until the run-level and that case's items are checked; manual marks still work unchecked. Tick items with Space in the TUI, `casemanager check-precondition`, or the MCP `set_precondition_checked` tool:
 
   ```json
@@ -50,8 +50,8 @@ The same core powers four front-ends - a full-screen TUI, a web UI, a scriptable
   ```
 - **Derived statuses** - step results are stored; case and run statuses derive from them (any failed -> failed, any blocked -> blocked, all terminal with a pass -> passed, ...), so the summary can never disagree with the details. Marks can be reset back to pending.
 - **Step-level progress** - the TUI run header and runs list and the CLI `run list`/`run show` show the terminal-step fraction with a text bar next to the case counts (`██████---- 60% - 9/15 steps`), so a case that is 4/5 steps done no longer reads like an untouched one. The bar widens with the terminal; compact layouts keep the fraction without the bar. Completed runs show no step progress - their counts say it all.
-- **Run statistics** - `casemanager run stats` (CLI) and `get_run_statistics` (MCP) aggregate runs into totals by status, case/step counts with pass rates over terminal results, duration aggregates (samples, total, average, min, max) for runs, cases and steps, and per-case tallies (appearances, status counts, last result, flaky flag when a case both passed and failed, timing aggregates and last duration). `--since <sha>` limits the report to runs created at/after a commit - those whose recorded base commit is that commit or a descendant of it - with excluded runs counted by reason (no base commit, unresolvable, before the commit). Handy for release notes and Confluence reports.
-- **Execution timing** - every step, case and run records `timing` (`startedAt`, `finishedAt`, `durationMs`): the first mark or command starts the timers, a command starts its step timer before spawning so its runtime is included, a terminal manual step chains its start from the previous step's finish (or case start), a terminal step stops the step, the case stops when all its steps are terminal, and the run stops when it completes or finishes. Reset/reopen clears stale stops, explicit `casemanager timing start|stop <runId> [--case <caseId>] [--step <stepId>]` (MCP `start_timing`/`stop_timing`) overrides the clock, and the CLI `run show`/`run stats`, TUI and web UI display recorded times. Older run files without `timing` stay valid.
+- **Run statistics** - `casemanager run stats` and MCP `get_run_statistics`: pass rates, timings, flaky cases, `--since <sha>`. See [Timing and statistics](#timing-and-statistics).
+- **Execution timing** - every step, case and run records start, finish and duration. See [Timing and statistics](#timing-and-statistics).
 - **Full-screen TUI** - browse test runs and test cases from a top menu (Tab switches), open a run and work down its case list with `p`/`f` pass/fail keys (the cursor advances automatically), run command steps without leaving the terminal, tick precondition checklists with Space, duplicate runs with `d`. It watches the JSON files and reloads live when an agent, another CLI, or an editor changes them: an applied batch shows a one-line toast naming the first change (`marked by <executor>` when the file recorded one, else `changed externally`), the cursor stays on the same run/case/step across insertions, and `l` pauses following (the note, confirm and output screens pause automatically) until you resume. Run saves are serialized with a short-lived file lock, so the TUI, CLI, and an agent can mark the same run concurrently without losing updates (a lock left by a crashed process is taken over automatically).
 
   ![CaseManager TUI - run setup preconditions and cases sections](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-cases.png)
@@ -61,12 +61,95 @@ The same core powers four front-ends - a full-screen TUI, a web UI, a scriptable
   ![CaseManager web UI - run setup preconditions and cases](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-ui.png)
 
 - **CLI for scripts and CI** - every operation is a command with `--json` output; `execute` exits with code 2 when a step command fails, so pipelines can gate on results without parsing output. `casemanager watch <runId>` blocks until a run completes (however it was marked) and prints its summary as JSON (exit 2 on `--timeout`) - handy for scripts and background agents waiting on a human-driven run.
-- **MCP server for agents** - `casemanager-mcp` exposes the same operations as 19 tools (create cases, create runs, check preconditions, execute confirmed commands, record results, summarize), and sends a `casemanager/run_completed` notification to the connected client when a run finishes. Register it once - globally or per project - and your coding agent can author and execute tests alongside the code it writes. Without `--project` it infers the project by walking up from its working directory and stays up even before that folder is initialized: tool calls report `casemanager init` until you run it there, then start working with no restart. An explicit `--project` still fails fast if the path is wrong.
+- **MCP server for agents** - `casemanager-mcp` exposes 22 tools and a run-completed notification, and starts without `--project`. See [MCP tools](#mcp-tools).
 - **Update checks** - `casemanager check-update` asks npm whether a newer version exists and prints the install command if so (it never auto-installs). The TUI shows a passive notice in its top bar; checks are cached daily and fail silently offline. `CASEMANAGER_NO_UPDATE_CHECK=1` silences the TUI notice.
 - **TUI themes and readability** - nine themes (`dark` default, `light`, `high-contrast`, `colourblind-safe`, `solarized-dark`, `solarized-light`, `nord`, `dracula`, `catppuccin`) selected by the `tuiTheme` config key, the `CASEMANAGER_TUI_THEME` env var, or `casemanager tui --theme`, and cycled live in the TUI with `t` - the `t` key and the web theme picker save the pick to `config.json`, so the next run starts in it. Statuses always carry a shape and a text label (`+ [PASS]`, `x [FAIL]`, `! [BLOCK]`, `. [PEND]`, `- [SKIP]`), never colour alone. Small terminals (under 100x28) get a compact layout automatically - tighter padding, no redundant project lines, the footer hints keep the whole bottom row - and `c` overrides it; `w` toggles wrapping of long expected/action text on detail screens. Wide terminals (120+ columns, non-compact) split the list screens in two: the highlighted run (counts, base commit, first pending case) or case steps preview on the right and follow the cursor - no extra keys.
 - **Multi-project** - install the tool once per machine; each project just gets its own `.casemanager/` folder, discovered automatically from any subdirectory. One TUI instance browses them all: every `casemanager init` and CLI/TUI open remembers the project in a user-level registry (`~/.casemanager/projects.json`; `CASEMANAGER_HOME` overrides the folder), `o` in the TUI opens the project picker and Enter switches in place, `a` in the picker adds a folder by path, folders that move or vanish drop out of the list, and launching `casemanager tui` outside any project lands straight on the picker.
 
   ![CaseManager TUI - case detail with precondition checklist and steps sections](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-detail.png)
+
+## Comments and live agent sessions
+
+A run is a conversation as well as a checklist. Comments, questions and issues live inside the run's JSON file, so a person and an agent can talk about a result right where it was recorded - and the thread is committed with the evidence.
+
+![CaseManager TUI - case detail with a failed step, its issue, a question answered by the agent and a new comment](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-comments.png)
+
+**What can be stored**
+
+- A **comment** or a **question** on the whole run, on one case, or on one step. A question stays open until it is answered or resolved; replying to it resolves it. A reply inherits its parent's anchor.
+- An **issue**, created for you: marking a step or case *failed* or *blocked* opens an issue in the same thread with the note as its text. Reply to it like a question; passing or resetting the step closes it.
+- Whole cases can be marked pass/fail/block/skip from the list screens (TUI `p`/`f`/`b`/`s`).
+
+**Where to write them**
+
+| Surface | How |
+| --- | --- |
+| TUI | `n` comment, `a` ask a question - on the case list it attaches to the case, on the detail screen to the highlighted step. Replies show under their comment; a waiting comment shows a spinner, and a reply blinks then fades. |
+| Web UI | "Add comment" / "Ask question" on the run, a case or a step block. |
+| CLI | `casemanager comment add <runId> "text" [--question] [--case <id> [--step <id>]] [--reply-to <commentId>] [--author <name>]`, plus `comment list` and `comment resolve [--reopen]`. |
+| MCP | `add_comment`, `resolve_comment`; comments come back with `get_run`. |
+
+**Handing a run to an agent.** Press `h` in the TUI, use "Copy agent prompt" / "Send to agent" in the web UI, run `casemanager handoff <runId>`, or call the MCP tool `get_run_handoff`. The prompt lists the open comments and the failed or blocked cases and asks the agent to answer, fix, or conclude the run.
+
+**Live session with `casemanager listen <runId>`.** It prints one line per event an agent should act on. When it attaches it first lists `PENDING` items - open comments, questions and issues from others that nobody has answered yet - then streams:
+
+| Line | Meaning |
+| --- | --- |
+| `COMMENT` | A new comment, question or reply from someone other than `--agent-name` (default `claude`). |
+| `COMMENT ... issue` | A step or case was marked failed or blocked; answer it like a question. |
+| `REQUESTED` | The user pressed `h` in the TUI or "Send to agent" in the web UI. |
+| `SESSION-ENDED` | The last TUI/web session closed - do the final pass. |
+| `NO-SESSION` | No session started within `--start-timeout` (default 120 s). |
+
+Options: `--agent-name`, `--interval <ms>`, `--start-timeout <seconds>`, `--no-session-check` (listen until killed). Replies and marks recorded under the agent's own name never wake it.
+
+Run it under Claude Code's Monitor tool so each line wakes the agent, for example by telling it: "Start the CaseManager web UI for run X in the background, monitor `casemanager listen X`, answer comments with `casemanager comment add --reply-to <id> --author claude`, and do a final pass on SESSION-ENDED." An agent cannot open the TUI for you - start it in your own terminal.
+
+`casemanager install-skill` installs an agent skill that teaches this whole loop (see **Agent skill** above).
+
+## Timing and statistics
+
+**Execution timing.** Every step, case and run records `timing`: `startedAt`, `finishedAt` and `durationMs`.
+
+- The first mark or command starts the timers. A command starts its step timer before spawning, so its runtime is included.
+- A terminal manual step chains its start from the previous step's finish (or the case start). A terminal step stops the step; the case stops when all its steps are terminal; the run stops when it completes or is finished.
+- Reset or reopen clears stale stops.
+- Override the clock with `casemanager timing start|stop <runId> [--case <caseId>] [--step <stepId>]` or the MCP tools `start_timing` / `stop_timing`.
+- `run show`, `run stats`, the TUI (including the run preview) and the web UI display the recorded times. Run files from before timing existed stay valid.
+
+**Statistics.** `casemanager run stats [--since <sha>] [--json]` (MCP `get_run_statistics`) aggregates runs into:
+
+- totals by status, with case and step counts and pass rates over terminal results;
+- duration aggregates (samples, total, average, min, max) for runs, cases and steps;
+- per-case tallies: appearances, status counts, last result, last duration, timing aggregates, and a **flaky** flag when a case has both passed and failed.
+
+`--since <sha>` keeps only runs created at or after a commit - those whose recorded base commit is that commit or a descendant of it. Excluded runs are counted by reason (no base commit, unresolvable, before the commit), so nothing disappears silently. Handy for release notes and Confluence reports.
+
+**Progress while a run is open.** The TUI run header and runs list, and `run list` / `run show`, show terminal steps next to case counts (`██████---- 60% - 9/15 steps`), so a case that is 4/5 steps done does not read like an untouched one. Completed runs show no progress bar - their counts say it all.
+
+## MCP tools
+
+`casemanager-mcp` exposes 22 tools over stdio. Every tool works on the project found from the server's working directory (or `--project`), and the same operations exist in the CLI.
+
+| Group | Tools |
+| --- | --- |
+| Project and statistics | `get_project_summary` (case counts by suite, run count, last run), `get_run_statistics` (pass rates, flaky cases, timings, `since` a commit), `get_runs_cases_summary` (status, timing and counts for chosen runs and cases) |
+| Cases | `list_cases` (filter by suite, tag, text), `get_case`, `create_case`, `update_case`, `delete_case` |
+| Runs | `create_run` (explicit ids, suite/tag filters, or all cases; optional run-level preconditions), `list_runs`, `get_run`, `finish_run`, `delete_run` |
+| Execution | `run_step_command`, `set_precondition_checked`, `record_step_result`, `record_case_result`, `start_timing`, `stop_timing` |
+| Collaboration | `add_comment`, `resolve_comment`, `get_run_handoff` |
+
+**Safety rules built into the tools**
+
+- `run_step_command` and the deletions (`delete_case`, `delete_run`) require `confirm: true`; without it they return a preview and change nothing.
+- A command refuses to run until the run-level and the case's preconditions are checked.
+- A command's output, exit code and duration are stored as evidence, but the step status is never changed automatically - the agent records the result with a note.
+- Runs snapshot cases, so `update_case` and `delete_case` never rewrite what a past run tested.
+
+**Notifications.** When a run completes by any route (MCP tools, CLI or TUI) the server sends a `casemanager/run_completed` notification; whether your client passes it to the model depends on the client.
+
+**Startup.** Without `--project` the server finds the project by walking up from its working directory and stays up even before the folder is initialized: tool calls report `casemanager init` until you run it, then work with no restart. An explicit `--project` still fails fast if the path is wrong. Register it once, globally or per project - the [tutorial](https://github.com/laway/CaseManager/blob/main/tutorial.md) has the per-client forms.
+
 
 ## Use cases
 

@@ -26,6 +26,7 @@
         <a href="#how">How it works</a>
         <a href="#in-git">In git</a>
         <a href="#demos">Demos</a>
+        <a href="#comments">Agents</a>
         <a href="#try-it">Install</a>
         <a href="#faq">FAQ</a>
         <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">Tutorial</a>
@@ -125,7 +126,8 @@ precondition demo ran
               <span class="who who-you">You</span>
               <h3>You run yours</h3>
               <p>Work the manual steps in the TUI or web UI: tick preconditions,
-                mark each step pass or fail. Both sides save to the same run file
+                mark each step pass or fail, leave comments and questions the
+                agent answers live. Both sides save to the same run file
                 and see each other's marks live.</p>
             </div>
           </li>
@@ -303,11 +305,147 @@ precondition demo ran
           </li>
           <li>
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V6a5 5 0 0 1 10 0v2"/><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 13v3"/></svg>
-            <h3>15 MCP tools</h3>
+            <h3>22 MCP tools</h3>
             <p>Create cases and runs, check preconditions, execute confirmed
-              commands, record results - and get notified when a run
-              completes.</p>
+              commands, record results, comment, time and summarize - and get
+              notified when a run completes.</p>
           </li>
+          <li>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M8 10h8M8 13h5"/></svg>
+            <h3>Comments and a live agent session</h3>
+            <p>Anchor comments and questions to a run, case or step; failed or
+              blocked marks open issues. <code>casemanager listen</code> wakes
+              an agent on each one so it answers while you work the run.</p>
+          </li>
+          <li>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7v5c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V7z"/><path d="m9 12 2 2 4-4"/></svg>
+            <h3>Agent skill, installed for you</h3>
+            <p><code>casemanager install-skill</code> teaches Claude Code,
+              OpenCode, Codex, Cursor, Gemini CLI and Copilot CLI how to author
+              and run cases - into whichever of them it finds.</p>
+          </li>
+          <li>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+            <h3>Timing and statistics</h3>
+            <p>Step, case and run durations are recorded; <code>run stats</code>
+              reports pass rates, flaky cases and timings, optionally since a
+              commit.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Comments and live agent sessions -->
+    <section class="band" aria-labelledby="comments">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Talk about a result where it was recorded</p>
+          <h2 id="comments">Comments and live agent sessions</h2>
+        </div>
+        <div class="two-col">
+          <div>
+            <p>Comments, questions and issues live inside the run's JSON file, so
+              the thread is committed with the evidence. Anchor one to the run, a
+              case or a single step. A question stays open until it is answered;
+              replying resolves it.</p>
+            <p>Marking a step or case <em>failed</em> or <em>blocked</em> opens an
+              issue in the same thread, with your note as its text. Reply to it
+              like a question; passing or resetting the step closes it.</p>
+            <p>Write them with <code>n</code> / <code>a</code> in the TUI, "Add
+              comment" in the web UI, <code>casemanager comment add</code> in the
+              CLI, or <code>add_comment</code> over MCP. Hand a whole run to an
+              agent with <code>h</code> in the TUI, "Send to agent" in the web UI,
+              <code>casemanager handoff</code> or <code>get_run_handoff</code>.</p>
+          </div>
+          <div>
+            <figure class="window still">
+              <img src="tui-comments.png"
+                   alt="CaseManager TUI - case detail with a failed step, its issue, a question answered by the agent and a new comment" width="1030" height="440" loading="lazy">
+              <figcaption>A failed step opens an issue; the agent's reply sits under the question it answers.</figcaption>
+            </figure>
+            <div class="term" data-copy-from="code">
+              <div class="term-title"><span>agent session</span></div>
+              <pre><code>casemanager listen $RUN
+<span class="c"># on attach: items nobody has answered yet</span>
+PENDING c4 question [login-works/s2] by alex: fails on staging too?
+COMMENT c5 issue [login-works/s3] by alex: step marked failed - wrong redirect
+REQUESTED hand-off requested from the UI - run: casemanager handoff $RUN
+SESSION-ENDED all TUI/web sessions closed - final pass: casemanager handoff $RUN
+
+casemanager comment add $RUN "Fixed in 3f2a1c" \
+  --reply-to c4 --author claude</code></pre>
+            </div>
+          </div>
+        </div>
+        <ul class="callouts">
+          <li><strong>One line per event</strong> <code>COMMENT</code>, <code>REQUESTED</code>, <code>SESSION-ENDED</code>, <code>NO-SESSION</code> - run it under your agent's monitor tool and each line wakes it.</li>
+          <li><strong>Pending on attach</strong> Open comments, questions and issues from others are listed first, so a late start misses nothing.</li>
+          <li><strong>No feedback loops</strong> Replies and marks recorded under the agent's own name (<code>--agent-name</code>) never wake it.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Timing and statistics -->
+    <section aria-labelledby="stats">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Know how long it took, and what keeps failing</p>
+          <h2 id="stats">Timing and statistics</h2>
+        </div>
+        <div class="two-col">
+          <div>
+            <p>Every step, case and run records <code>startedAt</code>,
+              <code>finishedAt</code> and <code>durationMs</code>. The first mark
+              or command starts the clock - a command's own runtime is included -
+              and the last terminal step stops it. Override it with
+              <code>casemanager timing start|stop</code> or the
+              <code>start_timing</code> / <code>stop_timing</code> MCP tools.</p>
+            <p><code>casemanager run stats</code> turns the runs into totals by
+              status, pass rates over terminal results, duration aggregates and a
+              per-case table with a <strong>flaky</strong> flag for cases that
+              have both passed and failed. <code>--since &lt;sha&gt;</code> keeps
+              only runs created at or after a commit, and counts the excluded
+              ones by reason.</p>
+          </div>
+          <div>
+            <div class="term" data-copy-from="code">
+              <div class="term-title"><span>shell</span></div>
+              <pre><code>casemanager run stats --since 3f2a1c
+casemanager run stats --json
+casemanager timing stop $RUN --case login-works --step s2</code></pre>
+            </div>
+            <p>The TUI run header and runs list show step progress next to the
+              case counts: <code>██████---- 60% - 9/15 steps</code>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MCP tools -->
+    <section class="band" aria-labelledby="mcp-tools">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Everything the CLI does, for your agent</p>
+          <h2 id="mcp-tools">22 MCP tools</h2>
+        </div>
+        <div class="table-wrap" tabindex="0" role="region" aria-labelledby="mcp-tools">
+          <table class="compare">
+            <thead>
+              <tr><th scope="col">Group</th><th scope="col">Tools</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Project and statistics</th><td><code>get_project_summary</code> <code>get_run_statistics</code> <code>get_runs_cases_summary</code></td></tr>
+              <tr><th scope="row">Cases</th><td><code>list_cases</code> <code>get_case</code> <code>create_case</code> <code>update_case</code> <code>delete_case</code></td></tr>
+              <tr><th scope="row">Runs</th><td><code>create_run</code> <code>list_runs</code> <code>get_run</code> <code>finish_run</code> <code>delete_run</code></td></tr>
+              <tr><th scope="row">Execution</th><td><code>run_step_command</code> <code>set_precondition_checked</code> <code>record_step_result</code> <code>record_case_result</code> <code>start_timing</code> <code>stop_timing</code></td></tr>
+              <tr><th scope="row">Collaboration</th><td><code>add_comment</code> <code>resolve_comment</code> <code>get_run_handoff</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul class="callouts">
+          <li><strong>Confirm or nothing happens</strong> <code>run_step_command</code> and the deletions need <code>confirm: true</code>; without it they return a preview.</li>
+          <li><strong>Gated and never auto-marked</strong> Commands wait for checked preconditions, and output is evidence - the agent records the verdict with a note.</li>
+          <li><strong>Starts anywhere</strong> Without <code>--project</code> the server finds the project from its working directory and sends <code>casemanager/run_completed</code> when a run finishes.</li>
         </ul>
       </div>
     </section>
@@ -427,7 +565,7 @@ casemanager tui        <span class="c"># or: casemanager web</span></code></pre>
           </details>
           <details>
             <summary>Which agents does it work with?</summary>
-            <p>Any MCP client. The server exposes 15 tools over stdio and sends a
+            <p>Any MCP client. The server exposes 22 tools over stdio and sends a
               <code>casemanager/run_completed</code> notification when a run finishes; whether
               your client shows that to the model depends on the client. The
               <a href="https://github.com/laway/CaseManager/blob/main/tutorial.md">tutorial</a>
