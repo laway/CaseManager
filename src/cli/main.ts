@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
-import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { CaseManager, deriveCaseStatus, formatDurationMs, formatStepProgress, summarizeRun, type RunSummary } from '../core/manager.js';
 import { rememberProject } from '../core/projects.js';
@@ -548,6 +549,52 @@ commentCmd
     for (const c of comments) {
       const at = c.caseId ? ` [${c.caseId}${c.stepId ? `/${c.stepId}` : ''}]` : '';
       console.log(`${c.id} ${c.resolved ? 'resolved' : 'open'} ${c.kind}${at}${c.replyTo ? ` (reply to ${c.replyTo})` : ''} ${c.author || '-'}: ${c.text}`);
+    }
+  });
+
+program
+  .command('install-skill')
+  .description('Install the casemanager agent skill into the AI coding tools found on this machine (Claude Code, OpenCode, Codex CLI, Cursor, Gemini CLI, GitHub Copilot CLI)')
+  .option('--harness <list>', 'comma-separated tools to install for (claude, opencode, codex, cursor, gemini, copilot) or "all"; installs even if the tool is not detected')
+  .option('--scope <scope>', 'user (each tool\'s own skills folder) or project (the tool\'s project folder, e.g. .claude/skills)', 'user')
+  .option('--dir <path>', 'install into <path>/casemanager only, for any tool (overrides the other options)')
+  .option('--list', 'show which tools were detected and where the skill would go; install nothing')
+  .option('--keep', 'leave an installed skill that differs from this version untouched (default: replace it, saving the old copy as SKILL.md.bak)')
+  .option('--force', 'accepted for compatibility; replacing is the default')
+  .action(async (opts: { harness?: string; scope: string; dir?: string; list?: boolean; keep?: boolean; force?: boolean }) => {
+    if (opts.scope !== 'user' && opts.scope !== 'project') throw new Error(`Invalid --scope "${opts.scope}": expected user or project`);
+    const { HARNESSES, copySkill, isInstalled, skillTarget } = await import('../core/skills.js');
+    const source = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills', 'casemanager', 'SKILL.md');
+    if (!existsSync(source)) throw new Error(`Skill file not found at ${source} (this install does not ship it)`);
+    const scope = opts.scope;
+    const projectRoot = scope === 'project' && !opts.dir ? getManager().projectRoot : '';
+    const report = (label: string, target: string) => {
+      const status = copySkill(source, target, opts.keep === true);
+      const text =
+        status === 'installed' ? 'installed' : status === 'updated' ? 'updated (previous copy saved as SKILL.md.bak)' : status === 'up-to-date' ? 'already up to date' : 'kept - differs from this version (run without --keep to replace it)';
+      console.log(`${label}: ${text} (${target})`);
+    };
+    if (opts.dir) {
+      report('custom dir', join(resolve(opts.dir), 'casemanager', 'SKILL.md'));
+    } else {
+      const detected = HARNESSES.filter((h) => isInstalled(h));
+      if (opts.list) {
+        for (const h of HARNESSES) console.log(`${h.id.padEnd(9)} ${h.label.padEnd(20)} ${detected.includes(h) ? 'detected    ' : 'not detected'}  ${skillTarget(h, scope, projectRoot || process.cwd())}`);
+        return;
+      }
+      let chosen = detected;
+      if (opts.harness) {
+        const ids = opts.harness.split(',').map((x) => x.trim()).filter(Boolean);
+        chosen = ids.includes('all') ? [...HARNESSES] : ids.map((id) => {
+          const h = HARNESSES.find((x) => x.id === id);
+          if (!h) throw new Error(`Unknown --harness "${id}": expected ${HARNESSES.map((x) => x.id).join(', ')} or all`);
+          return h;
+        });
+      }
+      if (chosen.length === 0) {
+        throw new Error('No supported AI coding tool detected (looked for ' + HARNESSES.map((h) => h.command).join(', ') + '). Name one with --harness <id>, or use --dir <path>. See --list.');
+      }
+      for (const h of chosen) report(h.label, skillTarget(h, scope, projectRoot));
     }
   });
 

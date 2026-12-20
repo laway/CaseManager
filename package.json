@@ -30,7 +30,8 @@
     "casemanager-mcp": "dist/mcp/server.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "skills"
   ],
   "publishConfig": {
     "access": "public"
