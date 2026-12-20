@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://laway.github.io/CaseManager/",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@alexlaway/casemanager",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "transport": {
         "type": "stdio"
       }

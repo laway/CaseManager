@@ -7,3 +7,4 @@ records/
 # Local machine setup (not part of the distributed repo)
 /opencode.json
 /.casemanager/
+mcp-publisher.exe
