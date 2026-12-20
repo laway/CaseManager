@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { CaseManager, deriveCaseStatus, summarizeRun } from '../core/manager.js';
 import { jsonDirSignature } from '../core/store.js';
-import type { TestRun } from '../core/types.js';
+import type { Status, TestRun } from '../core/types.js';
 import { getCurrentVersion } from '../core/update.js';
 
 function textResult(data: unknown) {
@@ -178,6 +178,121 @@ export function createMcpServer(managerOrResolve: CaseManager | (() => CaseManag
       }),
     },
     async ({ sinceCommit }) => textResult(resolveManager().getRunStatistics({ sinceCommit })),
+  );
+
+  server.registerTool(
+    'get_runs_cases_summary',
+    {
+      description: `${scope} Provide a summary for specific test runs and/or test cases. Pass runIds for each run's status, timing, case/step counts and per-case derived statuses; pass caseIds for each case definition summary plus status and timing tallies across runs (scoped to runIds when provided, otherwise all runs). At least one of runIds or caseIds is required. Use get_project_summary for the whole project or get_run_statistics for aggregate pass rates since a commit.`,
+      inputSchema: z.object({
+        runIds: z.array(z.string().min(1)).optional().describe('Run ids to summarize'),
+        caseIds: z.array(z.string().min(1)).optional().describe('Case ids to summarize'),
+      }),
+    },
+    async ({ runIds, caseIds }) => {
+      const manager = resolveManager();
+      const requestedRunIds = [...new Set(runIds ?? [])];
+      const requestedCaseIds = [...new Set(caseIds ?? [])];
+      if (requestedRunIds.length === 0 && requestedCaseIds.length === 0) {
+        throw new Error('Provide at least one run id in runIds or one case id in caseIds');
+      }
+      const selectedRuns = requestedRunIds.map((id) => manager.getRun(id));
+      const runSummaries = selectedRuns.map((run) => {
+        const summary = summarizeRun(run);
+        return {
+          ...summary,
+          createdAt: run.createdAt,
+          finishedAt: run.finishedAt,
+          baseCommit: run.baseCommit,
+          timing: run.timing ?? null,
+          cases: run.cases.map((snap) => {
+            const execution = run.executions[snap.caseId];
+            let terminalSteps = 0;
+            for (const step of snap.steps) {
+              if ((execution?.steps[step.id]?.status ?? 'pending') !== 'pending') terminalSteps += 1;
+            }
+            return {
+              caseId: snap.caseId,
+              title: snap.titleSnapshot,
+              status: deriveCaseStatus(snap.steps, execution),
+              totalSteps: snap.steps.length,
+              terminalSteps,
+              timing: execution?.timing ?? null,
+            };
+          }),
+        };
+      });
+      const sourceRuns = selectedRuns.length > 0 ? selectedRuns : manager.listRuns();
+      const orderedRuns = [...sourceRuns].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+      const caseSummaries = requestedCaseIds.map((id) => {
+        const testCase = manager.getCase(id);
+        const counts: Record<Status, number> = { pending: 0, passed: 0, failed: 0, blocked: 0, skipped: 0 };
+        let appearances = 0;
+        let lastStatus: Status | null = null;
+        let lastRunId: string | null = null;
+        let lastDurationMs: number | null = null;
+        for (const run of orderedRuns) {
+          const snap = run.cases.find((c) => c.caseId === id);
+          if (!snap) continue;
+          const execution = run.executions[id];
+          const status = deriveCaseStatus(snap.steps, execution);
+          if (appearances === 0) {
+            lastStatus = status;
+            lastRunId = run.id;
+            lastDurationMs = execution?.timing?.durationMs ?? null;
+          }
+          appearances += 1;
+          counts[status] += 1;
+        }
+        return {
+          caseId: testCase.id,
+          title: testCase.title,
+          suite: testCase.suite,
+          tags: testCase.tags,
+          steps: testCase.steps.length,
+          commands: testCase.steps.filter((s) => s.command !== undefined).length,
+          preconditions: (testCase.preconditions ?? []).length,
+          appearances,
+          ...counts,
+          lastStatus,
+          lastRunId,
+          flaky: counts.passed > 0 && counts.failed > 0,
+          lastDurationMs,
+        };
+      });
+      const runTotals: {
+        selected: number;
+        pending: number;
+        'in-progress': number;
+        completed: number;
+        totalCases: number;
+        totalSteps: number;
+        terminalSteps: number;
+      } = { selected: runSummaries.length, pending: 0, 'in-progress': 0, completed: 0, totalCases: 0, totalSteps: 0, terminalSteps: 0 };
+      for (const summary of runSummaries) {
+        runTotals[summary.status] += 1;
+        runTotals.totalCases += summary.totalCases;
+        runTotals.totalSteps += summary.totalSteps;
+        runTotals.terminalSteps += summary.terminalSteps;
+      }
+      const caseTotals: { selected: number } & Record<Status, number> = {
+        selected: caseSummaries.length,
+        pending: 0,
+        passed: 0,
+        failed: 0,
+        blocked: 0,
+        skipped: 0,
+      };
+      for (const summary of caseSummaries) {
+        if (summary.lastStatus) caseTotals[summary.lastStatus] += 1;
+      }
+      return textResult({
+        projectRoot: manager.projectRoot,
+        runs: runSummaries,
+        cases: caseSummaries,
+        totals: { runs: runTotals, cases: caseTotals },
+      });
+    },
   );
 
   server.registerTool(

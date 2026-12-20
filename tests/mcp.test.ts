@@ -118,6 +118,7 @@ test('MCP server over stdio: initialize, tools/list, and a full case-run-mark lo
     for (const expected of [
       'get_project_summary',
       'get_run_statistics',
+      'get_runs_cases_summary',
       'list_cases',
       'get_case',
       'create_case',
@@ -212,6 +213,31 @@ test('MCP server over stdio: initialize, tools/list, and a full case-run-mark lo
 
     const summary = (await client.callTool('get_project_summary', {})) as { totalCases: number };
     assert.ok(summary.totalCases >= 2);
+
+    const selected = (await client.callTool('get_runs_cases_summary', {
+      runIds: [run.id],
+      caseIds: ['mcp-case'],
+    })) as {
+      runs: Array<{ runId: string; status: string; timing?: { finishedAt?: string | null }; cases: Array<{ caseId: string; status: string }> }>;
+      cases: Array<{ caseId: string; appearances: number; passed: number; lastStatus: string; flaky: boolean }>;
+      totals: { runs: { completed: number }; cases: { passed: number } };
+    };
+    assert.equal(selected.runs.length, 1);
+    assert.equal(selected.runs[0]!.runId, run.id);
+    assert.equal(selected.runs[0]!.status, 'completed');
+    assert.ok(selected.runs[0]!.timing?.finishedAt);
+    assert.equal(selected.runs[0]!.cases[0]!.caseId, 'mcp-case');
+    assert.equal(selected.runs[0]!.cases[0]!.status, 'passed');
+    assert.equal(selected.cases.length, 1);
+    assert.equal(selected.cases[0]!.caseId, 'mcp-case');
+    assert.equal(selected.cases[0]!.appearances, 1);
+    assert.equal(selected.cases[0]!.passed, 1);
+    assert.equal(selected.cases[0]!.lastStatus, 'passed');
+    assert.equal(selected.cases[0]!.flaky, false);
+    assert.equal(selected.totals.runs.completed, 1);
+    assert.equal(selected.totals.cases.passed, 1);
+
+    await assert.rejects(client.callTool('get_runs_cases_summary', {}), /at least one run id/);
   } finally {
     client.close();
   }

@@ -1347,6 +1347,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         {summary.status === 'completed' ? null : (
           <Text color={theme.muted}>Steps: {formatStepProgress(summary.terminalSteps, summary.totalSteps, barCells)}</Text>
         )}
+        {fullRun?.timing ? <Text color={theme.muted}>Time: {timingSummary(fullRun.timing)}</Text> : null}
         <Text color={theme.muted}>Base commit:</Text>
         <Text color={theme.foreground}>{truncate(fullRun ? (fullRun.baseCommit ?? 'none recorded') : 'unavailable', w)}</Text>
         <Text color={theme.muted}>First pending:</Text>

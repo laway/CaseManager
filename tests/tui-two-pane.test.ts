@@ -38,8 +38,16 @@ function seedProject() {
     Object.assign(parsed, patch);
     writeFileSync(file, JSON.stringify(parsed, null, 2));
   };
-  patchRunFile(alphaRun.id, { baseCommit: 'alpha1commitsha', createdAt: '2026-01-01T00:00:00.000Z' });
-  patchRunFile(betaRun.id, { baseCommit: 'beta2commitsha', createdAt: '2026-01-02T00:00:00.000Z' });
+  patchRunFile(alphaRun.id, {
+    baseCommit: 'alpha1commitsha',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    timing: { startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:00:09.000Z', durationMs: 9000 },
+  });
+  patchRunFile(betaRun.id, {
+    baseCommit: 'beta2commitsha',
+    createdAt: '2026-01-02T00:00:00.000Z',
+    timing: { startedAt: '2026-01-02T00:00:00.000Z', finishedAt: '2026-01-02T00:01:01.000Z', durationMs: 61000 },
+  });
   return { manager, alpha, beta, alphaRun, betaRun };
 }
 
@@ -102,10 +110,15 @@ test('AL-21 two-pane: wide runs list previews the highlighted run and follows th
       'first pending case is the highlighted run case',
     );
     assert.ok(frame.includes('Pending: 1'), 'counts include the pending count');
+    assert.ok(frame.includes(firstIsBeta ? 'Time: 1m 1s' : 'Time: 9s'), 'preview shows the highlighted run timing');
     await app.sendAndWait(
       '\x1b[B',
       firstIsBeta ? 'alpha1commitsha' : 'beta2commitsha',
       'preview follows the cursor to the other run',
+    );
+    assert.ok(
+      app.clean().includes(firstIsBeta ? 'Time: 9s' : 'Time: 1m 1s'),
+      'preview timing follows the cursor to the other run',
     );
   } finally {
     app.instance.unmount();
