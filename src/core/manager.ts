@@ -18,6 +18,7 @@ import {
   type PreconditionItem,
   type ProjectConfig,
   type RunCaseSnapshot,
+  type RunCommentKind,
   type RunStatus,
   type Status,
   type TestCase,
@@ -1045,6 +1046,108 @@ export class CaseManager {
   /** Permanently remove a run file (a mistaken or stale run). Case definitions are unaffected; snapshots live only in the run file. */
   deleteRun(runId: string): void {
     this.store.deleteRun(runId);
+  }
+
+  /**
+   * Store a comment or question on a run, optionally anchored to a case or
+   * step. A reply (replyTo) inherits its parent's anchor and kind 'comment';
+   * answering a question resolves it unless resolve is false.
+   */
+  addRunComment(
+    runId: string,
+    input: { text: string; kind?: RunCommentKind; caseId?: string; stepId?: string; replyTo?: string; author?: string; resolve?: boolean },
+  ): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      const text = input.text.trim();
+      if (!text) throw new Error('Comment text must not be empty');
+      const comments = (run.comments ??= []);
+      let { caseId, stepId } = input;
+      let kind: RunCommentKind = input.kind ?? 'comment';
+      if (input.replyTo) {
+        const parent = comments.find((c) => c.id === input.replyTo);
+        if (!parent) throw new Error(`Comment "${input.replyTo}" does not exist in run "${run.id}"`);
+        caseId = parent.caseId;
+        stepId = parent.stepId;
+        kind = 'comment';
+        if (input.resolve !== false && parent.kind === 'question') parent.resolved = true;
+      }
+      if (stepId && !caseId) throw new Error('A step comment needs a caseId');
+      if (caseId) {
+        const snap = this.snapshotCase(run, caseId);
+        if (stepId && !snap.steps.some((s) => s.id === stepId)) {
+          throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
+        }
+      }
+      let n = comments.length + 1;
+      while (comments.some((c) => c.id === `c${n}`)) n += 1;
+      comments.push({
+        id: `c${n}`,
+        kind,
+        text,
+        author: input.author ?? '',
+        createdAt: nowIso(),
+        ...(caseId ? { caseId } : {}),
+        ...(stepId ? { stepId } : {}),
+        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+        resolved: false,
+      });
+      this.store.saveRun(run);
+      return run;
+    });
+  }
+
+  setRunCommentResolved(runId: string, commentId: string, resolved: boolean): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      const comment = run.comments?.find((c) => c.id === commentId);
+      if (!comment) throw new Error(`Comment "${commentId}" does not exist in run "${run.id}"`);
+      comment.resolved = resolved;
+      this.store.saveRun(run);
+      return run;
+    });
+  }
+
+  /** Ready-to-paste prompt that hands a run to an agent: open comments/questions, failures, and what to do next. */
+  buildAgentHandoff(runId: string): string {
+    const run = this.store.loadRun(runId);
+    const summary = summarizeRun(run);
+    const c = summary.counts;
+    const comments = run.comments ?? [];
+    const open = comments.filter((x) => !x.replyTo && !x.resolved);
+    const where = (x: { caseId?: string; stepId?: string }) => (x.caseId ? ` [${x.caseId}${x.stepId ? `/${x.stepId}` : ''}]` : '');
+    const lines = [
+      `CaseManager run ${run.id} - "${run.title}" [${run.status}] in ${this.projectRoot}`,
+      `${summary.totalCases} case(s): ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending.`,
+      '',
+      `Open comments and questions (${open.length}):`,
+    ];
+    if (open.length === 0) lines.push('- none');
+    for (const q of open) {
+      lines.push(`- ${q.id} ${q.kind}${where(q)} by ${q.author || 'unknown'}: ${q.text}`);
+      for (const r of comments.filter((x) => x.replyTo === q.id)) lines.push(`    reply ${r.id} by ${r.author || 'unknown'}: ${r.text}`);
+    }
+    const problems = run.cases
+      .map((snap) => ({ snap, status: deriveCaseStatus(snap.steps, run.executions[snap.caseId]) }))
+      .filter((x) => x.status === 'failed' || x.status === 'blocked');
+    lines.push('', `Failed or blocked cases (${problems.length}):`);
+    if (problems.length === 0) lines.push('- none');
+    for (const { snap, status } of problems) {
+      const execution = run.executions[snap.caseId];
+      lines.push(`- ${snap.caseId} ${snap.titleSnapshot} [${status}]${execution?.note ? ` - note: ${execution.note}` : ''}`);
+      for (const step of snap.steps) {
+        const e = execution?.steps[step.id];
+        if (e && (e.status === 'failed' || e.status === 'blocked')) lines.push(`    step ${step.id} [${e.status}]: ${step.action}${e.note ? ` - note: ${e.note}` : ''}`);
+      }
+    }
+    lines.push(
+      '',
+      'Use the casemanager MCP tools (get_run, get_case, add_comment, resolve_comment, record_step_result, finish_run):',
+      '1. Answer each open question and comment with add_comment (replyTo = its id); that resolves it.',
+      '2. For each failed or blocked case, investigate the cause and fix it or report what is blocking it.',
+      '3. If nothing is open and every case is terminal, conclude the run with finish_run; otherwise say what is left.',
+    );
+    return lines.join('\n');
   }
 
   /**

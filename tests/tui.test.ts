@@ -116,6 +116,14 @@ test('TUI over fake streams: browse runs/cases, open detail, run a command step,
     );
     await sendAndWait('\r', '(of 1)', 'run cases screen');
 
+    // n stores a comment on the case (c stays the global compact toggle); s skips the whole case.
+    await sendAndWait('n', 'Comment on case', 'comment prompt from list');
+    await sendAndWait('looks ok', '> looks ok', 'comment text entered');
+    stdin.write('\r');
+    await waitUntil(() => readRun().comments?.[0]?.text === 'looks ok' && readRun().comments?.[0]?.caseId === c.id, 'comment persisted');
+    await sendAndWait('s', '[SKIP] tui-smoke-case', 'case skipped from list');
+    await waitUntil(() => readRun().executions[c.id]?.steps['s1']?.status === 'skipped', 'list skip persisted');
+
     // Pass/fail right from the case list: p passes the whole case, f fails it with a note.
     await sendAndWait('p', '[PASS] tui-smoke-case', 'case passed from list');
     await waitUntil(() => readRun().executions[c.id]?.steps['s1']?.status === 'passed', 'list pass persisted');
@@ -150,6 +158,14 @@ test('TUI over fake streams: browse runs/cases, open detail, run a command step,
     await waitUntil(() => stripAnsi(captured.slice(-6000)).includes('exit=0'), 'command output screen');
 
     await sendAndWait('\x1b', 'u/U reset', 'back on detail screen');
+    // n on the detail screen anchors the comment to the highlighted step.
+    await sendAndWait('n', 'Comment on step', 'step comment prompt');
+    await sendAndWait('step note', '> step note', 'step comment text entered');
+    stdin.write('\r');
+    await waitUntil(() => readRun().comments?.some((cm) => cm.text === 'step note' && cm.caseId === c.id && cm.stepId !== undefined) === true, 'step comment persisted');
+    // A reply added from outside (agent/CLI) shows under its comment.
+    manager.addRunComment(readRun().id, { text: 'agent answer', replyTo: readRun().comments!.find((cm) => cm.text === 'step note')!.id, author: 'agent' });
+    await waitUntil(() => stripAnsi(captured).includes('-> c3 agent: agent answer') || stripAnsi(captured).includes('agent answer'), 'reply shown in the detail screen');
 
     await sendAndWait('P', 'Mark the whole case as passed?', 'mark-case confirm');
     stdin.write('y');

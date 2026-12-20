@@ -83,7 +83,7 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
 <div id="helpPanel" hidden style="max-width:1150px;margin:0 auto;padding:12px 16px;border-bottom:1px solid var(--border)">
   <h2>Help</h2>
   <p>Test Runs: open a run, duplicate it, or start a new run from all cases (optional title and run-level setup items, one per line). Inside a run: tick run setup items, filter cases, open a case.</p>
-  <p>Case detail: tick case preconditions, mark steps (pass/fail/block/skip/reset - fail and block store the note you typed), pass/fail/reset the whole case, and run command steps. Commands ask for confirmation first and never auto-mark a step; they refuse while preconditions are unchecked. Manual marks are not gated.</p>
+  <p>Case detail: tick case preconditions, mark steps (pass/fail/block/skip/reset - fail and block store the note you typed), pass/fail/block/skip/reset the whole case (also from the case list), add comments and questions to a run or case (Reply and Resolve keep them tidy), copy an agent prompt that hands the run to an agent, and run command steps. Commands ask for confirmation first and never auto-mark a step; they refuse while preconditions are unchecked. Manual marks are not gated.</p>
   <p>Test Cases: filter cases and view a definition read-only. Display: the theme picker saves your pick to config.json, compact and wrap are session-only here, like the TUI keys c/w. Everything writes to the same .casemanager JSON files; this page reloads live when they change elsewhere.</p>
 </div>
 <main id="view" aria-live="polite"></main>
@@ -311,6 +311,8 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
         + '<span class="muted">' + esc(preText + caseTime) + '</span><span class="spacer"></span>'
         + '<button type="button" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="passed">Pass</button>'
         + '<button type="button" data-action="case-fail" data-id="' + esc(snap.caseId) + '">Fail</button>'
+        + '<button type="button" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="blocked">Block</button>'
+        + '<button type="button" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="skipped">Skip</button>'
         + '<button type="button" data-action="case-reset" data-id="' + esc(snap.caseId) + '">Reset</button>'
         + '</div>';
     });
@@ -336,6 +338,7 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
     }
     if (run.preconditions && run.preconditions.length) html += '<h2>Cases:</h2>';
     html += '<div id="caseList"></div>';
+    html += commentsBlock(null);
     $('view').innerHTML = html;
     var search = $('runSearch');
     search.addEventListener('input', function () {
@@ -368,6 +371,8 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
       + '<button type="button" data-action="step-mark" data-id="' + esc(step.id) + '" data-status="blocked">Block</button>'
       + '<button type="button" data-action="step-mark" data-id="' + esc(step.id) + '" data-status="skipped">Skip</button>'
       + '<button type="button" data-action="step-mark" data-id="' + esc(step.id) + '" data-status="pending">Reset</button>'
+      + '<button type="button" data-action="comment-add" data-kind="comment" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Comment</button>'
+      + '<button type="button" data-action="comment-add" data-kind="question" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Ask</button>'
       + '</div></div>';
     return html;
   }
@@ -397,8 +402,11 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
     html += '<h2>Whole case</h2><div class="step-actions">'
       + '<button type="button" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="passed">Pass case</button>'
       + '<button type="button" data-action="case-fail" data-id="' + esc(snap.caseId) + '">Fail case (with note)</button>'
+      + '<button type="button" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="blocked">Block case</button>'
+      + '<button type="button" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="skipped">Skip case</button>'
       + '<button type="button" data-action="case-reset" data-id="' + esc(snap.caseId) + '">Reset case</button>'
       + '</div>';
+    html += commentsBlock(snap.caseId);
     $('view').innerHTML = html;
   }
 
@@ -536,10 +544,55 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
   }
   function confirmWholeCase(caseId, status) {
     var bodyHtml = '<p>This applies the status <b>' + esc(status) + '</b> to every step of ' + esc(caseId) + '.</p>';
-    if (status === 'failed') bodyHtml += '<p><label>Note: <input type="text" id="modalNote" style="width:70%"></label></p>';
+    if (status !== 'passed') bodyHtml += '<p><label>Note: <input type="text" id="modalNote" style="width:70%"></label></p>';
     openModal('Mark the whole case as ' + status + '?', bodyHtml, 'Mark', function () {
       var noteEl = $('modalNote');
       return markCase(caseId, status, noteEl ? noteEl.value : '');
+    });
+  }
+  function commentsBlock(caseId) {
+    var all = state.run.comments || [];
+    var top = all.filter(function (c) { return !c.replyTo && (caseId ? c.caseId === caseId : true); });
+    var html = '<h2>Comments and questions</h2>';
+    if (!top.length) html += '<p class="muted">None yet.</p>';
+    top.forEach(function (c) {
+      var at = c.caseId && !caseId ? ' [' + c.caseId + (c.stepId ? '/' + c.stepId : '') + ']' : (c.stepId ? ' [step ' + c.stepId + ']' : '');
+      html += '<div class="step"><div>' + esc(c.kind) + ' ' + esc(c.id) + esc(at) + ' <span class="muted">' + esc(c.author || '-') + ' - ' + esc(c.createdAt) + '</span> '
+        + (c.resolved ? '<span class="tag st-passed">[resolved]</span>' : '<span class="tag st-blocked">[open]</span>') + '</div><div>' + esc(c.text) + '</div>';
+      all.filter(function (r) { return r.replyTo === c.id; }).forEach(function (r) {
+        html += '<div class="muted">reply ' + esc(r.id) + ' - ' + esc(r.author || '-') + ': ' + esc(r.text) + '</div>';
+      });
+      html += '<div class="step-actions"><button type="button" data-action="comment-reply" data-id="' + esc(c.id) + '">Reply</button>'
+        + '<button type="button" data-action="comment-resolve" data-id="' + esc(c.id) + '" data-resolved="' + (c.resolved ? 'false' : 'true') + '">' + (c.resolved ? 'Reopen' : 'Resolve') + '</button></div></div>';
+    });
+    html += '<div class="step-actions">'
+      + '<button type="button" data-action="comment-add" data-kind="comment" data-case="' + esc(caseId || '') + '">Add comment</button>'
+      + '<button type="button" data-action="comment-add" data-kind="question" data-case="' + esc(caseId || '') + '">Ask question</button>'
+      + (caseId ? '' : '<button type="button" data-action="handoff">Copy agent prompt</button>')
+      + '</div>';
+    return html;
+  }
+  function postComment(body) {
+    var runId = state.run.id;
+    body.author = executor;
+    return post('/api/runs/' + encodeURIComponent(runId) + '/comments', body).then(function () { return loadRun(runId); }).then(renderCurrent);
+  }
+  function commentModal(title, body) {
+    openModal(title, '<p><textarea id="modalText" rows="4" style="width:90%"></textarea></p>', 'Save', function () {
+      var text = $('modalText').value.trim();
+      if (!text) return Promise.resolve();
+      body.text = text;
+      return postComment(body);
+    });
+  }
+  function handoffFlow() {
+    return api('/api/runs/' + encodeURIComponent(state.run.id) + '/handoff').then(function (r) {
+      var done = function (msg) {
+        openModal('Agent prompt', '<p class="muted">' + esc(msg) + '</p><textarea readonly rows="12" style="width:95%">' + esc(r.text) + '</textarea>', 'Close', function () {});
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(r.text).then(function () { done('Copied to the clipboard. Paste it to your agent.'); }, function () { done('Copy it from below and paste it to your agent.'); });
+      } else done('Copy it from below and paste it to your agent.');
     });
   }
   function runCommandFlow(stepId) {
@@ -614,6 +667,18 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
         p = markStep(id, btn.getAttribute('data-status'));
       } else if (action === 'case-mark') {
         confirmWholeCase(id, btn.getAttribute('data-status') || 'passed');
+      } else if (action === 'comment-add') {
+        var cid = btn.getAttribute('data-case');
+        var sid = btn.getAttribute('data-step');
+        commentModal((btn.getAttribute('data-kind') === 'question' ? 'Ask a question' : 'Add a comment') + (sid ? ' on step ' + sid : ''), { kind: btn.getAttribute('data-kind'), caseId: cid || undefined, stepId: sid || undefined });
+      } else if (action === 'comment-reply') {
+        commentModal('Reply to ' + id, { replyTo: id });
+      } else if (action === 'comment-resolve') {
+        var rid = state.run.id;
+        p = post('/api/runs/' + encodeURIComponent(rid) + '/comments/' + encodeURIComponent(id) + '/resolve', { resolved: btn.getAttribute('data-resolved') === 'true' })
+          .then(function () { return loadRun(rid); }).then(renderCurrent);
+      } else if (action === 'handoff') {
+        p = handoffFlow();
       } else if (action === 'case-fail') {
         confirmWholeCase(id, 'failed');
       } else if (action === 'case-reset') {

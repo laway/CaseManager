@@ -255,6 +255,27 @@ export function createWebServer(manager: CaseManager): Server {
         const body = await readJsonBody(req);
         return sendJson(res, 200, detailedRun(manager.duplicateRun(runId, { title: strField(body, 'title') })));
       }
+      if (seg[3] === 'handoff' && seg.length === 4) {
+        if (method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed' });
+        return sendJson(res, 200, { text: manager.buildAgentHandoff(runId) });
+      }
+      if (seg[3] === 'comments') {
+        if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+        const body = await readJsonBody(req);
+        if (seg.length === 6 && seg[5] === 'resolve') {
+          return sendJson(res, 200, detailedRun(manager.setRunCommentResolved(runId, seg[4]!, body.resolved !== false)));
+        }
+        if (seg.length !== 4) return sendJson(res, 404, { error: 'Not found' });
+        const run = manager.addRunComment(runId, {
+          text: strField(body, 'text') ?? '',
+          kind: body.kind === 'question' ? 'question' : 'comment',
+          caseId: strField(body, 'caseId'),
+          stepId: strField(body, 'stepId'),
+          replyTo: strField(body, 'replyTo'),
+          author: strField(body, 'author'),
+        });
+        return sendJson(res, 200, detailedRun(run));
+      }
       if (seg.length === 5 && seg[3] === 'preconditions') {
         if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
         const body = await readJsonBody(req);

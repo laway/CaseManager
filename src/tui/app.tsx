@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
+import { execFileSync } from 'node:child_process';
 import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
 import { CaseManager, deriveCaseStatus, diffCases, diffRun, diffRunsList, formatDurationMs, formatStepProgress, preconditionBlockers, summarizeRun, type RunSummary, type SnapshotChange } from '../core/manager.js';
@@ -23,6 +24,7 @@ import {
 
 type Screen = 'runs' | 'cases' | 'runCases' | 'caseView' | 'detail' | 'confirm' | 'output' | 'note' | 'projects' | 'addProject';
 type PendingConfirm = { kind: 'command' } | { kind: 'mark-case'; status: TerminalStatus } | null;
+type PendingComment = { kind: 'comment' | 'question'; returnTo: 'detail' | 'runCases'; stepId?: string } | null;
 type PendingMark = { scope: 'step' | 'case'; status: TerminalStatus; returnTo: 'detail' | 'runCases' } | null;
 
 const STATUS_LABELS: Record<Status, string> = { pending: 'PEND', passed: 'PASS', failed: 'FAIL', blocked: 'BLOCK', skipped: 'SKIP' };
@@ -216,6 +218,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
   const [pendingMark, setPendingMark] = useState<PendingMark>(null);
   const [noteText, setNoteText] = useState('');
+  const [pendingComment, setPendingComment] = useState<PendingComment>(null);
   const [running, setRunning] = useState(false);
   const [lastCommandRun, setLastCommandRun] = useState<CommandRun | null>(null);
   // AL-31 live-reload feedback: a one-line toast for applied external
@@ -738,6 +741,31 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     }
   }
 
+  function submitComment(kind: 'comment' | 'question', text: string, stepId?: string) {
+    if (!manager || !run || !text.trim()) return;
+    try {
+      const updated = manager.addRunComment(run.id, { text, kind, caseId: currentCase?.caseId, stepId, author: executor });
+      setRun(updated);
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  function copyHandoff() {
+    if (!manager || !run) return;
+    try {
+      const text = manager.buildAgentHandoff(run.id);
+      // OSC 52 asks the terminal to set the clipboard; Windows also gets clip.exe, which works in any terminal.
+      process.stdout.write(`\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`);
+      if (process.platform === 'win32') execFileSync('clip', [], { input: Buffer.from(text, 'utf16le') });
+      setToast(`Agent prompt for ${run.id} copied - paste it to your agent`);
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
   async function executeConfirmedCommand() {
     if (!manager || !run || !currentCase || !currentStep?.command) return;
     const { id: runId } = run;
@@ -784,16 +812,19 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
 
     if (screen === 'note') {
       if (key.escape) {
-        const back = pendingMark?.returnTo ?? 'detail';
+        const back = pendingMark?.returnTo ?? pendingComment?.returnTo ?? 'detail';
         setPendingMark(null);
+        setPendingComment(null);
         setNoteText('');
         setScreen(back);
         return;
       }
       if (key.return) {
         if (pendingMark) applyMark(pendingMark.scope, pendingMark.status, noteText);
-        const back = pendingMark?.returnTo ?? 'detail';
+        if (pendingComment) submitComment(pendingComment.kind, noteText, pendingComment.stepId);
+        const back = pendingMark?.returnTo ?? pendingComment?.returnTo ?? 'detail';
         setPendingMark(null);
+        setPendingComment(null);
         setNoteText('');
         setScreen(back);
         return;
@@ -1071,6 +1102,26 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         applyMark('case', 'pending');
         return;
       }
+      if (input === 's') {
+        applyMark('case', 'skipped');
+        return;
+      }
+      if (input === 'b' && currentCase) {
+        setPendingMark({ scope: 'case', status: 'blocked', returnTo: 'runCases' });
+        setNoteText('');
+        setScreen('note');
+        return;
+      }
+      if ((input === 'n' || input === 'a') && currentCase) {
+        setPendingComment({ kind: input === 'a' ? 'question' : 'comment', returnTo: 'runCases' });
+        setNoteText('');
+        setScreen('note');
+        return;
+      }
+      if (input === 'h') {
+        copyHandoff();
+        return;
+      }
       if (key.return && currentCase) {
         setSelectedStepIdx(0);
         setSelectedCasePreIdx(
@@ -1101,6 +1152,12 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
       if (input === 's') applyMark('step', 'skipped');
       if (input === 'u') applyMark('step', 'pending');
       if (input === 'U') applyMark('case', 'pending');
+      if (input === 'n' || input === 'a') {
+        setPendingComment({ kind: input === 'a' ? 'question' : 'comment', returnTo: 'detail', stepId: currentStep.id });
+        setNoteText('');
+        setScreen('note');
+      }
+      if (input === 'h') copyHandoff();
       if (input === 'f' || input === 'b') {
         setPendingMark({ scope: 'step', status: input === 'f' ? 'failed' : 'blocked', returnTo: 'detail' });
         setNoteText('');
@@ -1191,9 +1248,9 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
       case 'caseView':
         return 'esc back - w wrap - t theme - Tab Test Runs - ? help - q quit';
       case 'runCases':
-        return 'space setup - enter open - p pass - f fail - u reset - o projects - esc/q';
+        return 'space setup - enter open - p/f/b/s mark - n comment - a ask - h agent - u reset - esc/q';
       case 'detail':
-        return 'space check pre - p/f/b/s - u/U reset - r run - esc - q';
+        return 'space pre - p/f/b/s - u/U reset - n/a step note - h agent - r run - esc - q';
       case 'confirm':
         return 'y confirm - n/esc cancel';
       case 'output':
@@ -1255,7 +1312,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         <Text color={theme.foreground}>o - switch project (picker of every remembered project; a adds a project by path, enter switches in place)</Text>
         <Text color={theme.foreground}>up/down move - enter open/confirm - esc back/cancel - q quit - ? close help</Text>
         <Text color={theme.foreground}>Test Runs: n new run (from all cases), d duplicate highlighted run, / filter cases inside a run</Text>
-        <Text color={theme.foreground}>Inside a run: p pass case / f fail case (note) / u reset case right from the list - marks advance to the next case</Text>
+        <Text color={theme.foreground}>Inside a run: p pass / f fail / b block (note) / s skip / u reset case from the list; n comment, a ask, h copy the agent prompt</Text>
         <Text color={theme.foreground}>Preconditions: run setup + case items sit above the lists - up/down crosses to them, Space checks/unchecks the item under the cursor (who/when recorded). Step commands (r) refuse until all are checked; manual marks do not</Text>
         <Text color={theme.foreground}>Test Cases: / filter cases, enter views a case definition (read-only)</Text>
         <Text color={theme.foreground}>Case detail: p/f/b/s mark step (advances) - u reset step - P/F whole case - U reset case - r run command</Text>
@@ -1663,7 +1720,20 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     const casePreItems = currentCase.preconditions ?? [];
     // Precondition heading + items, plus the Steps heading when the block is shown.
     const casePreLines = casePreItems.length ? casePreItems.length + 2 : 0;
-    const [start, end] = fitStepRange(currentCase.steps.length, stepIdx, Math.max(1, stepLineBudget - 4 - casePreLines), (i) =>
+    // Comments on this case (newest three threads), each followed by its replies; they spend from the same budget.
+    const allComments = run?.comments ?? [];
+    const commentLines: { key: string; text: string; color: string | undefined }[] = [];
+    for (const cm of allComments.filter((x) => !x.replyTo && x.caseId === currentCase.caseId).slice(-3)) {
+      commentLines.push({
+        key: cm.id,
+        text: `${cm.resolved ? '[done]' : '[open]'} ${cm.kind} ${cm.id}${cm.stepId ? ` [${cm.stepId}]` : ''} ${cm.author || '-'}: ${cm.text}`,
+        color: cm.resolved ? theme.muted : theme.warning,
+      });
+      for (const r of allComments.filter((x) => x.replyTo === cm.id)) {
+        commentLines.push({ key: r.id, text: `    -> ${r.id} ${r.author || '-'}: ${r.text}`, color: theme.foreground });
+      }
+    }
+    const [start, end] = fitStepRange(currentCase.steps.length, stepIdx, Math.max(1, stepLineBudget - 4 - casePreLines - commentLines.length), (i) =>
       stepLines(currentCase.steps[i]!),
     );
     const field = (prefix: string, body: string, color: string | undefined, key: string) => {
@@ -1768,6 +1838,11 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             <Text color={theme.foreground}>Case note: {truncate(execution.note, width - 12)}</Text>
           )
         ) : null}
+        {commentLines.map((l) => (
+          <Text key={l.key} color={l.color}>
+            {truncate(l.text, width)}
+          </Text>
+        ))}
       </Box>
     );
   }
@@ -1824,7 +1899,9 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     return (
       <Box flexDirection="column">
         <Text bold color={theme.heading}>
-          Note for {pendingMark?.status ?? 'result'} on {pendingMark?.scope === 'case' ? 'whole case' : `step ${currentStep?.id ?? ''}`}:
+          {pendingComment
+            ? `${pendingComment.kind === 'question' ? 'Question' : 'Comment'} on ${pendingComment.stepId ? `step ${pendingComment.stepId}` : `case ${currentCase?.caseId ?? ''}`}:`
+            : `Note for ${pendingMark?.status ?? 'result'} on ${pendingMark?.scope === 'case' ? 'whole case' : `step ${currentStep?.id ?? ''}`}:`}
         </Text>
         <Text color={theme.foreground}>
           {'> '}

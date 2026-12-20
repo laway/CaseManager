@@ -506,6 +506,59 @@ program
     }
   });
 
+const commentCmd = program.command('comment').description('Store comments and questions on a run');
+
+commentCmd
+  .command('add')
+  .argument('<runId>', 'run id')
+  .argument('<text>', 'comment text')
+  .option('--question', 'store as a question (open until answered or resolved)')
+  .option('--case <caseId>', 'anchor to a case in the run')
+  .option('--step <stepId>', 'anchor to a step (needs --case)')
+  .option('--reply-to <commentId>', 'answer a comment; replying to a question resolves it')
+  .option('--author <name>', 'author name')
+  .action((runId: string, text: string, opts: { question?: boolean; case?: string; step?: string; replyTo?: string; author?: string }) => {
+    const run = getManager().addRunComment(runId, {
+      text,
+      kind: opts.question ? 'question' : 'comment',
+      caseId: opts.case,
+      stepId: opts.step,
+      replyTo: opts.replyTo,
+      author: opts.author,
+    });
+    console.log(`Added ${run.comments![run.comments!.length - 1]!.id} to run ${runId}`);
+  });
+
+commentCmd
+  .command('resolve')
+  .argument('<runId>', 'run id')
+  .argument('<commentId>', 'comment id')
+  .option('--reopen', 'reopen instead of resolving')
+  .action((runId: string, commentId: string, opts: { reopen?: boolean }) => {
+    getManager().setRunCommentResolved(runId, commentId, !opts.reopen);
+    console.log(`${opts.reopen ? 'Reopened' : 'Resolved'} ${commentId} in run ${runId}`);
+  });
+
+commentCmd
+  .command('list')
+  .argument('<runId>', 'run id')
+  .action((runId: string) => {
+    const comments = getManager().getRun(runId).comments ?? [];
+    if (comments.length === 0) console.log('No comments.');
+    for (const c of comments) {
+      const at = c.caseId ? ` [${c.caseId}${c.stepId ? `/${c.stepId}` : ''}]` : '';
+      console.log(`${c.id} ${c.resolved ? 'resolved' : 'open'} ${c.kind}${at}${c.replyTo ? ` (reply to ${c.replyTo})` : ''} ${c.author || '-'}: ${c.text}`);
+    }
+  });
+
+program
+  .command('handoff')
+  .argument('<runId>', 'run id')
+  .description('Print a ready-to-paste prompt that hands the run to an agent (answer comments, fix failures, or conclude)')
+  .action((runId: string) => {
+    console.log(getManager().buildAgentHandoff(runId));
+  });
+
 program
   .command('check-precondition')
   .argument('<runId>', 'run id')

@@ -433,6 +433,42 @@ export function createMcpServer(managerOrResolve: CaseManager | (() => CaseManag
   );
 
   server.registerTool(
+    'add_comment',
+    {
+      description: `${scope} Store a comment or question on a run, optionally anchored to a case (caseId) or step (caseId + stepId). Pass replyTo (a comment id) to answer: the reply inherits the anchor, and replying to a question resolves it unless resolve is false. Comments are returned by get_run.`,
+      inputSchema: z.object({
+        runId: z.string().min(1),
+        text: z.string().min(1),
+        kind: z.enum(['comment', 'question']).optional().describe('Defaults to comment; ignored for replies'),
+        caseId: z.string().min(1).optional(),
+        stepId: z.string().min(1).optional(),
+        replyTo: z.string().min(1).optional(),
+        resolve: z.boolean().optional(),
+        author: z.string().optional(),
+      }),
+    },
+    async ({ runId, ...input }) => textResult(resolveManager().addRunComment(runId, input)),
+  );
+
+  server.registerTool(
+    'resolve_comment',
+    {
+      description: `${scope} Mark a run comment or question resolved (or reopen it with resolved: false).`,
+      inputSchema: z.object({ runId: z.string().min(1), commentId: z.string().min(1), resolved: z.boolean().default(true) }),
+    },
+    async ({ runId, commentId, resolved }) => textResult(resolveManager().setRunCommentResolved(runId, commentId, resolved)),
+  );
+
+  server.registerTool(
+    'get_run_handoff',
+    {
+      description: `${scope} Return the hand-off brief for a run: open comments/questions, failed or blocked cases, and the steps to answer, fix or conclude the run.`,
+      inputSchema: z.object({ runId: z.string().min(1) }),
+    },
+    async ({ runId }) => ({ content: [{ type: 'text' as const, text: resolveManager().buildAgentHandoff(runId) }] }),
+  );
+
+  server.registerTool(
     'run_step_command',
     {
       description: `${scope} Run a step's shell command in the project root and store the captured (truncated) output, exit code and duration on the step execution. The step status is NOT changed automatically. Requires confirm: true - without it, returns the command preview and runs nothing. Refuses while run-level or this case's preconditions are unchecked in the run (check them with set_precondition_checked first); manual marking is not gated.`,

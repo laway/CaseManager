@@ -2,9 +2,14 @@
   "schemaVersion": 1,
   "id": "2026-12-15t175542-988483",
   "title": "Pitch Phase 2 happy flow",
-  "status": "in-progress",
+  "status": "completed",
   "createdAt": "2026-12-15T17:55:42.671Z",
-  "finishedAt": null,
+  "finishedAt": "2026-12-20T19:24:57.402Z",
+  "timing": {
+    "startedAt": "2026-12-20T19:24:56.958Z",
+    "finishedAt": "2026-12-20T19:24:57.402Z",
+    "durationMs": 444
+  },
   "baseCommit": "5860966",
   "cases": [
     {
@@ -325,6 +330,88 @@
           "checkedBy": "opencode",
           "checkedAt": "2026-12-15T17:55:47.583Z"
         }
+      }
+    },
+    "pitch2-public-listings-manual": {
+      "note": "",
+      "executor": "alexl",
+      "timing": {
+        "startedAt": "2026-12-20T19:24:56.958Z",
+        "finishedAt": "2026-12-20T19:24:56.958Z",
+        "durationMs": 0
+      },
+      "steps": {
+        "s1": {
+          "status": "passed",
+          "note": "",
+          "updatedAt": "2026-12-20T19:24:56.958Z",
+          "timing": {
+            "startedAt": "2026-12-20T19:24:56.958Z",
+            "finishedAt": "2026-12-20T19:24:56.958Z",
+            "durationMs": 0
+          }
+        },
+        "s2": {
+          "status": "passed",
+          "note": "",
+          "updatedAt": "2026-12-20T19:24:56.958Z",
+          "timing": {
+            "startedAt": "2026-12-20T19:24:56.958Z",
+            "finishedAt": "2026-12-20T19:24:56.958Z",
+            "durationMs": 0
+          }
+        },
+        "s3": {
+          "status": "passed",
+          "note": "",
+          "updatedAt": "2026-12-20T19:24:56.958Z",
+          "timing": {
+            "startedAt": "2026-12-20T19:24:56.958Z",
+            "finishedAt": "2026-12-20T19:24:56.958Z",
+            "durationMs": 0
+          }
+        }
+      }
+    },
+    "pitch2-pending-submissions-manual": {
+      "note": "",
+      "executor": "alexl",
+      "steps": {
+        "s1": {
+          "status": "passed",
+          "note": "",
+          "updatedAt": "2026-12-20T19:24:57.402Z",
+          "timing": {
+            "startedAt": "2026-12-20T19:24:57.402Z",
+            "finishedAt": "2026-12-20T19:24:57.402Z",
+            "durationMs": 0
+          }
+        },
+        "s2": {
+          "status": "passed",
+          "note": "",
+          "updatedAt": "2026-12-20T19:24:57.402Z",
+          "timing": {
+            "startedAt": "2026-12-20T19:24:57.402Z",
+            "finishedAt": "2026-12-20T19:24:57.402Z",
+            "durationMs": 0
+          }
+        },
+        "s3": {
+          "status": "passed",
+          "note": "",
+          "updatedAt": "2026-12-20T19:24:57.402Z",
+          "timing": {
+            "startedAt": "2026-12-20T19:24:57.402Z",
+            "finishedAt": "2026-12-20T19:24:57.402Z",
+            "durationMs": 0
+          }
+        }
+      },
+      "timing": {
+        "startedAt": "2026-12-20T19:24:57.402Z",
+        "finishedAt": "2026-12-20T19:24:57.402Z",
+        "durationMs": 0
       }
     }
   }

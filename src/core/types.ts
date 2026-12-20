@@ -176,6 +176,23 @@ export const RunCaseSnapshotSchema = z.object({
 });
 export type RunCaseSnapshot = z.infer<typeof RunCaseSnapshotSchema>;
 
+export const RunCommentKindSchema = z.enum(['comment', 'question']);
+export type RunCommentKind = z.infer<typeof RunCommentKindSchema>;
+
+/** A stored note on a run, optionally anchored to a case or step. A reply carries replyTo and inherits the anchor. */
+export const RunCommentSchema = z.object({
+  id: z.string().min(1),
+  kind: RunCommentKindSchema,
+  text: z.string().min(1),
+  author: z.string(),
+  createdAt: z.string().min(1),
+  caseId: z.string().min(1).optional(),
+  stepId: z.string().min(1).optional(),
+  replyTo: z.string().min(1).optional(),
+  resolved: z.boolean(),
+});
+export type RunComment = z.infer<typeof RunCommentSchema>;
+
 export const RunSchema = z.object({
   schemaVersion: z.literal(SCHEMA_VERSION),
   id: z.string().min(1),
@@ -191,5 +208,6 @@ export const RunSchema = z.object({
   preconditionChecks: z.record(z.string(), PreconditionCheckSchema).optional(),
   cases: z.array(RunCaseSnapshotSchema).min(1),
   executions: z.record(z.string(), CaseExecutionSchema),
+  comments: z.array(RunCommentSchema).optional(),
 });
 export type TestRun = z.infer<typeof RunSchema>;
