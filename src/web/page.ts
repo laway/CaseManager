@@ -49,6 +49,11 @@ h2{font-size:15px;color:var(--heading);margin:16px 0 6px}
 .nowrap{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body.wrap .nowrap{white-space:normal}
 .step{border-top:1px solid rgba(127,127,127,.25);padding:10px 4px}
+.spinner{display:inline-block;width:.9em;height:.9em;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:cm-spin .8s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes cm-spin{to{transform:rotate(360deg)}}
+.reply-new{animation:cm-arrive 5s ease-out 1 both}
+@keyframes cm-arrive{0%{background:rgba(46,160,67,.4)}7%{background:transparent}14%{background:rgba(46,160,67,.4)}21%{background:transparent}28%{background:rgba(46,160,67,.4)}35%{background:transparent}42%{background:rgba(46,160,67,.4)}100%{background:transparent}}
+@media (prefers-reduced-motion:reduce){.spinner,.reply-new{animation:none}}
 .step-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}
 .step-actions input{flex:1 1 160px}
 .pre-line{font-weight:400}
@@ -496,7 +501,7 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
     return api('/api/cases').then(function (cases) { state.cases = cases; });
   }
   function loadRun(id) {
-    return api('/api/runs/' + encodeURIComponent(id)).then(function (run) { state.run = run; });
+    return api('/api/runs/' + encodeURIComponent(id)).then(function (run) { noteReplies(run); state.run = run; });
   }
   function reloadCurrent() {
     clearError();
@@ -550,6 +555,19 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
       return markCase(caseId, status, noteEl ? noteEl.value : '');
     });
   }
+  /* Replies that appear after the first load of a run flash, then fade (the CSS animation runs ~5s). */
+  function noteReplies(run) {
+    state.knownReplies = state.knownReplies || {};
+    state.fresh = state.fresh || {};
+    var known = state.knownReplies[run.id];
+    var next = {};
+    (run.comments || []).forEach(function (c) {
+      if (!c.replyTo) return;
+      next[c.id] = true;
+      if (known && !known[c.id]) state.fresh[c.id] = Date.now();
+    });
+    state.knownReplies[run.id] = next;
+  }
   function commentsBlock(caseId) {
     var all = state.run.comments || [];
     var top = all.filter(function (c) { return !c.replyTo && (caseId ? c.caseId === caseId : true); });
@@ -558,9 +576,13 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
     top.forEach(function (c) {
       var at = c.caseId && !caseId ? ' [' + c.caseId + (c.stepId ? '/' + c.stepId : '') + ']' : (c.stepId ? ' [step ' + c.stepId + ']' : '');
       html += '<div class="step"><div>' + esc(c.kind) + ' ' + esc(c.id) + esc(at) + ' <span class="muted">' + esc(c.author || '-') + ' - ' + esc(c.createdAt) + '</span> '
-        + (c.resolved ? '<span class="tag st-passed">[resolved]</span>' : '<span class="tag st-blocked">[open]</span>') + '</div><div>' + esc(c.text) + '</div>';
+        + (c.resolved ? '<span class="tag st-passed">[resolved]</span>'
+          : (all.some(function (r) { return r.replyTo === c.id; }) ? '<span class="tag st-blocked">[open]</span>'
+            : '<span class="tag st-blocked"><span class="spinner" role="img" aria-label="waiting for an answer"></span>waiting for answer</span>'))
+        + '</div><div>' + esc(c.text) + '</div>';
       all.filter(function (r) { return r.replyTo === c.id; }).forEach(function (r) {
-        html += '<div class="muted">reply ' + esc(r.id) + ' - ' + esc(r.author || '-') + ': ' + esc(r.text) + '</div>';
+        var age = state.fresh && state.fresh[r.id] ? Date.now() - state.fresh[r.id] : 99999;
+        html += '<div class="muted' + (age < 5000 ? ' reply-new' : '') + '"' + (age < 5000 ? ' style="animation-delay:-' + age + 'ms"' : '') + '>reply ' + esc(r.id) + ' - ' + esc(r.author || '-') + ': ' + esc(r.text) + '</div>';
       });
       html += '<div class="step-actions"><button type="button" data-action="comment-reply" data-id="' + esc(c.id) + '">Reply</button>'
         + '<button type="button" data-action="comment-resolve" data-id="' + esc(c.id) + '" data-resolved="' + (c.resolved ? 'false' : 'true') + '">' + (c.resolved ? 'Reopen' : 'Resolve') + '</button></div></div>';
@@ -568,7 +590,7 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
     html += '<div class="step-actions">'
       + '<button type="button" data-action="comment-add" data-kind="comment" data-case="' + esc(caseId || '') + '">Add comment</button>'
       + '<button type="button" data-action="comment-add" data-kind="question" data-case="' + esc(caseId || '') + '">Ask question</button>'
-      + (caseId ? '' : '<button type="button" data-action="handoff">Copy agent prompt</button>')
+      + (caseId ? '' : '<button type="button" data-action="handoff">Send to agent</button>')
       + '</div>';
     return html;
   }
@@ -586,12 +608,14 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
     });
   }
   function handoffFlow() {
-    return api('/api/runs/' + encodeURIComponent(state.run.id) + '/handoff').then(function (r) {
+    return post('/api/runs/' + encodeURIComponent(state.run.id) + '/agent-request', {}).then(function () {
+      return api('/api/runs/' + encodeURIComponent(state.run.id) + '/handoff');
+    }).then(function (r) {
       var done = function (msg) {
         openModal('Agent prompt', '<p class="muted">' + esc(msg) + '</p><textarea readonly rows="12" style="width:95%">' + esc(r.text) + '</textarea>', 'Close', function () {});
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(r.text).then(function () { done('Copied to the clipboard. Paste it to your agent.'); }, function () { done('Copy it from below and paste it to your agent.'); });
+        navigator.clipboard.writeText(r.text).then(function () { done('Agent notified if it is listening; prompt copied to the clipboard.'); }, function () { done('Copy it from below and paste it to your agent.'); });
       } else done('Copy it from below and paste it to your agent.');
     });
   }

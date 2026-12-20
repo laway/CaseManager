@@ -269,6 +269,32 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
 
   const [updateNoticeVersion, setUpdateNoticeVersion] = useState<string | null>(null);
 
+  // Comment animation: a spinner on threads still waiting for an answer, and a
+  // blink-then-fade on a reply that arrives while the run is open. `tick`
+  // advances every 250ms only while something is waiting or fading.
+  const [tick, setTick] = useState(0);
+  const arrivedAt = useRef<Map<string, number>>(new Map());
+  const knownReplies = useRef<{ runId: string; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    const replyIds = new Set((run?.comments ?? []).filter((c) => c.replyTo).map((c) => c.id));
+    if (!run) return;
+    if (knownReplies.current?.runId === run.id) {
+      for (const id of replyIds) if (!knownReplies.current.ids.has(id)) arrivedAt.current.set(id, Date.now());
+    }
+    knownReplies.current = { runId: run.id, ids: replyIds };
+  }, [run]);
+  useEffect(() => {
+    const active = () =>
+      (run?.comments ?? []).some((c) => !c.replyTo && !c.resolved && !(run?.comments ?? []).some((r) => r.replyTo === c.id)) ||
+      [...arrivedAt.current.values()].some((t) => Date.now() - t < 3500);
+    if (!active()) return;
+    const timer = setInterval(() => {
+      setTick((n) => n + 1);
+      if (!active()) clearInterval(timer);
+    }, 250);
+    return () => clearInterval(timer);
+  }, [run]);
+
   // Passive update check: uses the daily cache, fetches only when stale, and
   // never blocks or breaks the UI if the registry is unreachable.
   useEffect(() => {
@@ -755,11 +781,12 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
   function copyHandoff() {
     if (!manager || !run) return;
     try {
+      manager.requestAgent(run.id);
       const text = manager.buildAgentHandoff(run.id);
       // OSC 52 asks the terminal to set the clipboard; Windows also gets clip.exe, which works in any terminal.
       process.stdout.write(`\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`);
       if (process.platform === 'win32') execFileSync('clip', [], { input: Buffer.from(text, 'utf16le') });
-      setToast(`Agent prompt for ${run.id} copied - paste it to your agent`);
+      setToast(`Sent to agent (if listening) and prompt for ${run.id} copied`);
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -1722,15 +1749,27 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     const casePreLines = casePreItems.length ? casePreItems.length + 2 : 0;
     // Comments on this case (newest three threads), each followed by its replies; they spend from the same budget.
     const allComments = run?.comments ?? [];
-    const commentLines: { key: string; text: string; color: string | undefined }[] = [];
+    const commentLines: { key: string; text: string; color: string | undefined; bold?: boolean; inverse?: boolean }[] = [];
+    const spinner = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10]!;
     for (const cm of allComments.filter((x) => !x.replyTo && x.caseId === currentCase.caseId).slice(-3)) {
+      const replies = allComments.filter((x) => x.replyTo === cm.id);
+      const waiting = !cm.resolved && replies.length === 0;
       commentLines.push({
         key: cm.id,
-        text: `${cm.resolved ? '[done]' : '[open]'} ${cm.kind} ${cm.id}${cm.stepId ? ` [${cm.stepId}]` : ''} ${cm.author || '-'}: ${cm.text}`,
+        text: `${cm.resolved ? '[done]' : waiting ? spinner : '[open]'} ${cm.kind} ${cm.id}${cm.stepId ? ` [${cm.stepId}]` : ''} ${cm.author || '-'}: ${cm.text}`,
         color: cm.resolved ? theme.muted : theme.warning,
       });
-      for (const r of allComments.filter((x) => x.replyTo === cm.id)) {
-        commentLines.push({ key: r.id, text: `    -> ${r.id} ${r.author || '-'}: ${r.text}`, color: theme.foreground });
+      for (const r of replies) {
+        // A fresh reply blinks (1.5s), holds green (1s), then settles to the normal colour (1s).
+        const age = Date.now() - (arrivedAt.current.get(r.id) ?? 0);
+        const blinkOn = age < 1500 && Math.floor(age / 250) % 2 === 0;
+        commentLines.push({
+          key: r.id,
+          text: `    -> ${r.id} ${r.author || '-'}: ${r.text}`,
+          color: age < 2500 ? theme.status.passed : theme.foreground,
+          bold: age < 2500,
+          inverse: blinkOn,
+        });
       }
     }
     const [start, end] = fitStepRange(currentCase.steps.length, stepIdx, Math.max(1, stepLineBudget - 4 - casePreLines - commentLines.length), (i) =>
@@ -1839,7 +1878,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
           )
         ) : null}
         {commentLines.map((l) => (
-          <Text key={l.key} color={l.color}>
+          <Text key={l.key} color={l.color} bold={l.bold} inverse={l.inverse}>
             {truncate(l.text, width)}
           </Text>
         ))}

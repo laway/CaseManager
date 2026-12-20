@@ -430,6 +430,46 @@ function refreshRunStatus(run: TestRun, at: string = nowIso()): void {
   if (wasCompleted) reopenTiming(run);
 }
 
+function pushComment(
+  run: TestRun,
+  c: { kind: RunCommentKind; text: string; author: string; caseId?: string; stepId?: string; replyTo?: string },
+): void {
+  const comments = (run.comments ??= []);
+  let n = comments.length + 1;
+  while (comments.some((x) => x.id === `c${n}`)) n += 1;
+  comments.push({
+    id: `c${n}`,
+    kind: c.kind,
+    text: c.text,
+    author: c.author,
+    createdAt: nowIso(),
+    ...(c.caseId ? { caseId: c.caseId } : {}),
+    ...(c.stepId ? { stepId: c.stepId } : {}),
+    ...(c.replyTo ? { replyTo: c.replyTo } : {}),
+    resolved: false,
+  });
+}
+
+/**
+ * A failed or blocked mark becomes an open `issue` in the run's comment thread
+ * (the note is its text), so an agent can answer it like any question. A new
+ * mark with different text replaces the open one; the same text changes nothing.
+ */
+function openIssue(run: TestRun, caseId: string, stepId: string | undefined, status: Status, note: string | undefined, author: string): void {
+  const text = note ? `${status}: ${note}` : `${status}`;
+  const open = (run.comments ?? []).find((c) => c.kind === 'issue' && !c.replyTo && !c.resolved && c.caseId === caseId && c.stepId === stepId);
+  if (open?.text === text) return;
+  if (open) open.resolved = true;
+  pushComment(run, { kind: 'issue', text, author, caseId, stepId });
+}
+
+/** A step (or, with no stepId, the whole case) moving on from failed/blocked closes its open issues. */
+function closeIssues(run: TestRun, caseId: string, stepId?: string): void {
+  for (const c of run.comments ?? []) {
+    if (c.kind === 'issue' && !c.replyTo && !c.resolved && c.caseId === caseId && (stepId === undefined || c.stepId === stepId)) c.resolved = true;
+  }
+}
+
 export type RunStepCommandOutcome =
   | { requiresConfirmation: true; command: string; caseId: string; stepId: string }
   | { requiresConfirmation: false; commandRun: CommandRun; run: TestRun };
@@ -863,6 +903,7 @@ export class CaseManager {
       // evidence). The case note/executor container is kept.
       const execution = this.ensureExecution(run, caseId);
       delete execution.steps[stepId];
+      closeIssues(run, caseId, stepId);
       reopenTiming(execution);
       if (opts.executor !== undefined) execution.executor = opts.executor;
       refreshRunStatus(run, at);
@@ -882,6 +923,8 @@ export class CaseManager {
     };
     stopTiming(execution.steps[stepId]!, at);
     if (opts.executor !== undefined) execution.executor = opts.executor;
+    if (status === 'failed' || status === 'blocked') openIssue(run, caseId, stepId, status, execution.steps[stepId]!.note, execution.executor);
+    else closeIssues(run, caseId, stepId);
     stopCaseTimingIfTerminal(run, caseId, at);
     refreshRunStatus(run, at);
     this.store.saveRun(run);
@@ -909,6 +952,7 @@ export class CaseManager {
     if (status === 'pending') {
       // Reset the whole case: drop its execution record (steps, note, executor).
       delete run.executions[caseId];
+      closeIssues(run, caseId);
       refreshRunStatus(run, at);
       this.store.saveRun(run);
       return run;
@@ -929,6 +973,8 @@ export class CaseManager {
     }
     execution.note = opts.note ?? execution.note;
     if (opts.executor !== undefined) execution.executor = opts.executor;
+    closeIssues(run, caseId);
+    if (status === 'failed' || status === 'blocked') openIssue(run, caseId, undefined, status, execution.note || undefined, execution.executor);
     stopCaseTimingIfTerminal(run, caseId, at);
     refreshRunStatus(run, at);
     this.store.saveRun(run);
@@ -1070,7 +1116,7 @@ export class CaseManager {
         caseId = parent.caseId;
         stepId = parent.stepId;
         kind = 'comment';
-        if (input.resolve !== false && parent.kind === 'question') parent.resolved = true;
+        if (input.resolve !== false && parent.kind !== 'comment') parent.resolved = true;
       }
       if (stepId && !caseId) throw new Error('A step comment needs a caseId');
       if (caseId) {
@@ -1079,19 +1125,17 @@ export class CaseManager {
           throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
         }
       }
-      let n = comments.length + 1;
-      while (comments.some((c) => c.id === `c${n}`)) n += 1;
-      comments.push({
-        id: `c${n}`,
-        kind,
-        text,
-        author: input.author ?? '',
-        createdAt: nowIso(),
-        ...(caseId ? { caseId } : {}),
-        ...(stepId ? { stepId } : {}),
-        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
-        resolved: false,
-      });
+      pushComment(run, { kind, text, author: input.author ?? '', caseId, stepId, replyTo: input.replyTo });
+      this.store.saveRun(run);
+      return run;
+    });
+  }
+
+  /** Raise the "hand off to agent" flag: a `casemanager listen` process reports it and the agent reads the hand-off. */
+  requestAgent(runId: string): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      run.agentRequestedAt = nowIso();
       this.store.saveRun(run);
       return run;
     });

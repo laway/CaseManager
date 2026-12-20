@@ -163,6 +163,8 @@ test('TUI over fake streams: browse runs/cases, open detail, run a command step,
     await sendAndWait('step note', '> step note', 'step comment text entered');
     stdin.write('\r');
     await waitUntil(() => readRun().comments?.some((cm) => cm.text === 'step note' && cm.caseId === c.id && cm.stepId !== undefined) === true, 'step comment persisted');
+    // An unanswered comment shows a spinner until a reply arrives.
+    await waitUntil(() => /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] comment c\d/.test(stripAnsi(captured)), 'spinner on the unanswered comment');
     // A reply added from outside (agent/CLI) shows under its comment.
     manager.addRunComment(readRun().id, { text: 'agent answer', replyTo: readRun().comments!.find((cm) => cm.text === 'step note')!.id, author: 'agent' });
     await waitUntil(() => stripAnsi(captured).includes('-> c3 agent: agent answer') || stripAnsi(captured).includes('agent answer'), 'reply shown in the detail screen');

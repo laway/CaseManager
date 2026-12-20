@@ -44,15 +44,43 @@ test('comments: add, anchor, reply resolves question, reopen, persisted', () => 
   assert.throws(() => manager.setRunCommentResolved(run.id, 'c99', true), /does not exist/);
 });
 
+test('a failed or blocked mark becomes an issue in the thread; replying resolves it, passing closes it', () => {
+  const { manager, c, run } = setup();
+  manager.recordStepResult(run.id, c.id, 's1', 'failed', { note: 'boom', executor: 'alex' });
+  let r = manager.getRun(run.id);
+  assert.deepEqual(r.comments!.map((x) => [x.id, x.kind, x.text, x.stepId, x.author, x.resolved]), [['c1', 'issue', 'failed: boom', 's1', 'alex', false]]);
+  // same text again: no duplicate; different note: old one closed, new one opened
+  manager.recordStepResult(run.id, c.id, 's1', 'failed', { note: 'boom', executor: 'alex' });
+  assert.equal(manager.getRun(run.id).comments!.length, 1);
+  manager.recordStepResult(run.id, c.id, 's1', 'failed', { note: 'still boom', executor: 'alex' });
+  r = manager.getRun(run.id);
+  assert.deepEqual(r.comments!.map((x) => [x.id, x.resolved]), [['c1', true], ['c2', false]]);
+  // an agent reply answers (and resolves) the issue
+  manager.addRunComment(run.id, { text: 'env was down', replyTo: 'c2', author: 'claude' });
+  r = manager.getRun(run.id);
+  assert.equal(r.comments![1]!.resolved, true);
+  assert.equal(r.comments![2]!.stepId, 's1');
+  // blocking the whole case opens a case-level issue; passing it closes it
+  manager.recordCaseResult(run.id, c.id, 'blocked', { note: 'no env', executor: 'alex' });
+  r = manager.getRun(run.id);
+  const caseIssue = r.comments!.find((x) => x.text === 'blocked: no env')!;
+  assert.equal(caseIssue.stepId, undefined);
+  assert.equal(caseIssue.resolved, false);
+  manager.recordCaseResult(run.id, c.id, 'passed');
+  assert.equal(manager.getRun(run.id).comments!.find((x) => x.text === 'blocked: no env')!.resolved, true);
+});
+
 test('handoff lists open questions and failed cases, skips resolved ones', () => {
   const { manager, c, run } = setup();
   manager.recordCaseResult(run.id, c.id, 'failed', { note: 'boom' });
   manager.addRunComment(run.id, { text: 'Why did it fail?', kind: 'question', caseId: c.id });
   manager.addRunComment(run.id, { text: 'old thing' });
-  manager.setRunCommentResolved(run.id, 'c2', true);
+  manager.setRunCommentResolved(run.id, 'c3', true);
   const text = manager.buildAgentHandoff(run.id);
-  assert.match(text, /Open comments and questions \(1\)/);
-  assert.match(text, /c1 question \[.*\] by unknown: Why did it fail\?/);
+  // the failed mark is itself an open issue (c1), next to the question (c2)
+  assert.match(text, /Open comments and questions \(2\)/);
+  assert.match(text, /c1 issue \[.*\] by unknown: failed: boom/);
+  assert.match(text, /c2 question \[.*\] by unknown: Why did it fail\?/);
   assert.doesNotMatch(text, /old thing/);
   assert.match(text, /Failed or blocked cases \(1\)/);
   assert.match(text, /note: boom/);

@@ -176,7 +176,7 @@ export const RunCaseSnapshotSchema = z.object({
 });
 export type RunCaseSnapshot = z.infer<typeof RunCaseSnapshotSchema>;
 
-export const RunCommentKindSchema = z.enum(['comment', 'question']);
+export const RunCommentKindSchema = z.enum(['comment', 'question', 'issue']);
 export type RunCommentKind = z.infer<typeof RunCommentKindSchema>;
 
 /** A stored note on a run, optionally anchored to a case or step. A reply carries replyTo and inherits the anchor. */
@@ -209,5 +209,7 @@ export const RunSchema = z.object({
   cases: z.array(RunCaseSnapshotSchema).min(1),
   executions: z.record(z.string(), CaseExecutionSchema),
   comments: z.array(RunCommentSchema).optional(),
+  // Set by a UI's "send to agent" action; a listening agent wakes when it changes.
+  agentRequestedAt: z.string().optional(),
 });
 export type TestRun = z.infer<typeof RunSchema>;

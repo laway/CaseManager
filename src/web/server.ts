@@ -259,6 +259,10 @@ export function createWebServer(manager: CaseManager): Server {
         if (method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed' });
         return sendJson(res, 200, { text: manager.buildAgentHandoff(runId) });
       }
+      if (seg[3] === 'agent-request' && seg.length === 4) {
+        if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+        return sendJson(res, 200, detailedRun(manager.requestAgent(runId)));
+      }
       if (seg[3] === 'comments') {
         if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
         const body = await readJsonBody(req);

@@ -552,6 +552,47 @@ commentCmd
   });
 
 program
+  .command('listen')
+  .argument('<runId>', 'run id')
+  .description('Watch a run and print one line per event an agent should act on (new comments/replies, failed or blocked steps, "send to agent" requests, and when the last TUI/web session closes)')
+  .option('--agent-name <name>', 'author/executor name the agent uses; its own changes never wake it', 'claude')
+  .option('--interval <ms>', 'check interval in milliseconds', '1000')
+  .option('--start-timeout <seconds>', 'give up if no TUI/web session appears within this many seconds', '120')
+  .option('--no-session-check', 'do not wait for or react to TUI/web sessions; listen until killed')
+  .action(async (runId: string, opts: { agentName: string; interval: string; startTimeout: string; sessionCheck: boolean }) => {
+    const manager = getManager();
+    const { detectAgentEvents, pendingAgentItems } = await import('../core/listen.js');
+    const { liveSessions } = await import('../core/sessions.js');
+    const interval = Math.max(50, Number(opts.interval) || 1000);
+    const startTimeoutMs = Math.max(0, Number(opts.startTimeout) || 120) * 1000;
+    let prev = manager.getRun(runId);
+    const startedAt = Date.now();
+    let sessionSeen = false;
+    console.log(`LISTENING run ${runId} (agent name "${opts.agentName}", every ${interval}ms)`);
+    for (const line of pendingAgentItems(prev, opts.agentName)) console.log(line);
+    for (;;) {
+      await new Promise((r) => setTimeout(r, interval));
+      try {
+        const next = manager.getRun(runId);
+        for (const line of detectAgentEvents(prev, next, opts.agentName)) console.log(line);
+        prev = next;
+      } catch {
+        // a run file caught mid-write: try again on the next tick
+      }
+      if (!opts.sessionCheck) continue;
+      if (liveSessions(manager.projectRoot).length > 0) {
+        sessionSeen = true;
+      } else if (sessionSeen) {
+        console.log(`SESSION-ENDED all TUI/web sessions closed - final pass: casemanager handoff ${runId}`);
+        return;
+      } else if (Date.now() - startedAt > startTimeoutMs) {
+        console.log(`NO-SESSION no TUI/web session started within ${Math.round(startTimeoutMs / 1000)}s`);
+        return;
+      }
+    }
+  });
+
+program
   .command('handoff')
   .argument('<runId>', 'run id')
   .description('Print a ready-to-paste prompt that hands the run to an agent (answer comments, fix failures, or conclude)')
@@ -659,7 +700,10 @@ program
       throw new Error(`Invalid --port "${opts.port}": expected an integer between 0 and 65535`);
     }
     const { serveWeb } = await import('../web/server.js');
-    await serveWeb(getManager(), { port, host: opts.host });
+    const manager = getManager();
+    const { registerSession } = await import('../core/sessions.js');
+    registerSession(manager.projectRoot, 'web');
+    await serveWeb(manager, { port, host: opts.host });
   });
 
 program
@@ -691,6 +735,10 @@ program
       const explicit = program.opts<{ project?: string }>().project ?? process.env.CASEMANAGER_PROJECT;
       if (explicit || opts.run) throw err;
       manager = null;
+    }
+    if (manager) {
+      const { registerSession } = await import('../core/sessions.js');
+      registerSession(manager.projectRoot, 'tui');
     }
     const { startTui } = await import('../tui/app.js');
     await startTui(manager, { runId: opts.run, theme: opts.theme });
