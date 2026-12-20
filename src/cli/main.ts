@@ -3,10 +3,10 @@ import { Command } from 'commander';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { CaseManager, deriveCaseStatus, formatStepProgress, summarizeRun, type RunSummary } from '../core/manager.js';
+import { CaseManager, deriveCaseStatus, formatDurationMs, formatStepProgress, summarizeRun, type RunSummary } from '../core/manager.js';
 import { rememberProject } from '../core/projects.js';
 import { INSTALL_COMMAND, checkForUpdate } from '../core/update.js';
-import type { Status, TestRun } from '../core/types.js';
+import type { ExecutionTiming, Status, TestRun } from '../core/types.js';
 
 const TERMINAL_CHOICES = ['passed', 'failed', 'blocked', 'skipped'] as const;
 const STATUS_CHOICES = [...TERMINAL_CHOICES, 'pending'] as const;
@@ -16,6 +16,12 @@ type AnyStatus = (typeof STATUS_CHOICES)[number];
 function statusTag(status: Status): string {
   const labels: Record<Status, string> = { pending: 'PEND', passed: 'PASS', failed: 'FAIL', blocked: 'BLOCK', skipped: 'SKIP' };
   return `[${labels[status]}]`;
+}
+
+function timingLabel(timing: ExecutionTiming | undefined): string | null {
+  if (!timing) return null;
+  if (timing.finishedAt === null || timing.durationMs === null) return `running since ${timing.startedAt}`;
+  return `${formatDurationMs(timing.durationMs)} (${timing.startedAt} -> ${timing.finishedAt})`;
 }
 
 /**
@@ -290,8 +296,11 @@ runCmd
       return;
     }
     const summary = summarizeRun(run);
+    const runTiming = timingLabel(run.timing);
     console.log(`Run ${run.id} - ${run.title}`);
-    console.log(`Status: ${run.status}  Created: ${run.createdAt}${run.finishedAt ? `  Finished: ${run.finishedAt}` : ''}${run.baseCommit ? `  Base commit: ${run.baseCommit}` : ''}`);
+    console.log(
+      `Status: ${run.status}  Created: ${run.createdAt}${run.finishedAt ? `  Finished: ${run.finishedAt}` : ''}${runTiming ? `  Time: ${runTiming}` : ''}${run.baseCommit ? `  Base commit: ${run.baseCommit}` : ''}`,
+    );
     if (run.status !== 'completed') {
       console.log(`Steps: ${stepProgress(summary, 'Steps: '.length)}`);
     }
@@ -309,7 +318,12 @@ runCmd
       const preSuffix = snapPre.length
         ? ` - preconditions ${snapPre.filter((p) => execution?.preconditions?.[p.id]).length}/${snapPre.length} checked`
         : '';
-      console.log(`  ${statusTag(derived)} ${snap.caseId} - ${snap.titleSnapshot}${preSuffix}`);
+      const caseTiming = timingLabel(execution?.timing);
+      console.log(`  ${statusTag(derived)} ${snap.caseId} - ${snap.titleSnapshot}${preSuffix}${caseTiming ? ` - time ${caseTiming}` : ''}`);
+      for (const step of snap.steps) {
+        const stepTiming = timingLabel(execution?.steps[step.id]?.timing);
+        if (stepTiming) console.log(`      ${step.id}: ${stepTiming}`);
+      }
     }
     const c = summary.counts;
     console.log(`Summary: ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending (of ${summary.totalCases})`);
@@ -343,14 +357,23 @@ runCmd
     );
     console.log(fmtCounts('Cases', stats.cases));
     console.log(fmtCounts('Steps', stats.steps));
+    const fmtTiming = (label: string, t: typeof stats.timing.runs): string =>
+      `${label}: ${t.samples === 0 ? 'no timed samples' : `avg ${formatDurationMs(t.averageMs ?? 0)}, min ${formatDurationMs(t.minMs ?? 0)}, max ${formatDurationMs(t.maxMs ?? 0)}, total ${formatDurationMs(t.totalMs)} over ${t.samples} sample(s)`}`;
+    console.log(fmtTiming('Timing runs', stats.timing.runs));
+    console.log(fmtTiming('Timing cases', stats.timing.cases));
+    console.log(fmtTiming('Timing steps', stats.timing.steps));
     if (stats.perCase.length === 0) {
       console.log('Per case: none');
       return;
     }
     console.log('Per case:');
     for (const c of stats.perCase) {
+      const timingSuffix =
+        c.timing.samples > 0
+          ? ` - timing avg ${formatDurationMs(c.timing.averageMs ?? 0)}${c.timing.lastDurationMs !== null ? `, last ${formatDurationMs(c.timing.lastDurationMs)}` : ''}`
+          : '';
       console.log(
-        `  ${c.caseId} - ${c.title} [${c.suite}] - ${c.appearances} run(s): ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending - last ${c.lastStatus} in ${c.lastRunId}${c.flaky ? ' - FLAKY' : ''}`,
+        `  ${c.caseId} - ${c.title} [${c.suite}] - ${c.appearances} run(s): ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending - last ${c.lastStatus} in ${c.lastRunId}${c.flaky ? ' - FLAKY' : ''}${timingSuffix}`,
       );
     }
   });
@@ -362,6 +385,59 @@ runCmd
   .action((runId: string) => {
     const run = getManager().finishRun(runId);
     console.log(`Finished run ${run.id} - ${run.title}`);
+  });
+
+const timingCmd = program.command('timing').description('Start or stop execution timers for a run, case or step (marks and commands start/stop them automatically)');
+
+function resolveTimingTarget(runId: string, opts: { case?: string; step?: string }): { caseId?: string; stepId?: string } {
+  if (opts.step && !opts.case) throw new Error('--step requires --case');
+  return { caseId: opts.case, stepId: opts.step };
+}
+
+timingCmd
+  .command('start')
+  .argument('<runId>', 'run id')
+  .description('Start (or restart) the timer for the run, a case (--case) or a step (--case and --step)')
+  .option('--case <caseId>', 'case in the run')
+  .option('--step <stepId>', 'step in the case (requires --case)')
+  .option('--json', 'machine-readable output (the updated run, detailed)')
+  .action((runId: string, opts: { case?: string; step?: string; json?: boolean }) => {
+    const { caseId, stepId } = resolveTimingTarget(runId, opts);
+    const manager = getManager();
+    const updated = stepId
+      ? manager.startStepTiming(runId, caseId!, stepId)
+      : caseId
+        ? manager.startCaseTiming(runId, caseId)
+        : manager.startRunTiming(runId);
+    if (opts.json) {
+      console.log(JSON.stringify(detailedRun(updated), null, 2));
+      return;
+    }
+    const scope = stepId ? `step ${stepId} of case ${caseId}` : caseId ? `case ${caseId}` : `run ${runId}`;
+    console.log(`Started timing for ${scope} in run ${runId}`);
+  });
+
+timingCmd
+  .command('stop')
+  .argument('<runId>', 'run id')
+  .description('Stop the timer for the run, a case (--case) or a step (--case and --step)')
+  .option('--case <caseId>', 'case in the run')
+  .option('--step <stepId>', 'step in the case (requires --case)')
+  .option('--json', 'machine-readable output (the updated run, detailed)')
+  .action((runId: string, opts: { case?: string; step?: string; json?: boolean }) => {
+    const { caseId, stepId } = resolveTimingTarget(runId, opts);
+    const manager = getManager();
+    const updated = stepId
+      ? manager.stopStepTiming(runId, caseId!, stepId)
+      : caseId
+        ? manager.stopCaseTiming(runId, caseId)
+        : manager.stopRunTiming(runId);
+    if (opts.json) {
+      console.log(JSON.stringify(detailedRun(updated), null, 2));
+      return;
+    }
+    const scope = stepId ? `step ${stepId} of case ${caseId}` : caseId ? `case ${caseId}` : `run ${runId}`;
+    console.log(`Stopped timing for ${scope} in run ${runId}`);
   });
 
 program

@@ -56,6 +56,7 @@ test('web server: serves the page and meta (executor, 9 themes, display defaults
     const html = await page.text();
     assert.match(html, /CaseManager/);
     assert.match(html, /\/api\/runs/);
+    assert.match(html, /function timingText/);
     // The confirm modal starts hidden; author display:flex must not override the hidden attribute.
     assert.match(html, /#modalOverlay\[hidden\]\{display:none\}/);
 
@@ -131,6 +132,13 @@ test('web API: runs, precondition gate, marking, commands, duplicate - same core
     const marked = await api(web.url, `/api/runs/${runId}/cases/${c.id}/steps/s1/result`, postJson({ status: 'passed', executor: 'web-test' }));
     assert.equal(marked.status, 200, marked.text);
     assert.equal(manager.getRun(runId).executions[c.id]!.steps['s1']!.status, 'passed');
+    const markedRun = marked.body as {
+      timing?: { finishedAt: string | null };
+      executions: Record<string, { timing?: { finishedAt: string | null }; steps: Record<string, { timing?: { finishedAt: string | null } }> }>;
+    };
+    assert.equal(markedRun.timing?.finishedAt, null);
+    assert.equal(markedRun.executions[c.id]?.timing?.finishedAt, null);
+    assert.ok(markedRun.executions[c.id]?.steps['s1']?.timing?.finishedAt);
 
     // Check run-level then both case items; the command then runs confirmed.
     const runCheck = await api(web.url, `/api/runs/${runId}/preconditions/p1`, postJson({ checked: true, executor: 'web-test' }));
@@ -147,9 +155,10 @@ test('web API: runs, precondition gate, marking, commands, duplicate - same core
 
     const ran = await api(web.url, `/api/runs/${runId}/cases/${c.id}/steps/s2/command`, postJson({ confirm: true, executor: 'web-test' }));
     assert.equal(ran.status, 200, ran.text);
-    const ranBody = ran.body as { commandRun: { exitCode: number; output: string } };
+    const ranBody = ran.body as { commandRun: { exitCode: number; output: string }; run: { executions: Record<string, { steps: Record<string, { timing?: { finishedAt: string | null } }> }> } };
     assert.equal(ranBody.commandRun.exitCode, 0);
     assert.match(ranBody.commandRun.output, /web-ran/);
+    assert.equal(ranBody.run.executions[c.id]?.steps['s2']?.timing?.finishedAt, null);
 
     // Uncheck gates again.
     await api(web.url, `/api/runs/${runId}/cases/${c.id}/preconditions/p1`, postJson({ checked: false }));

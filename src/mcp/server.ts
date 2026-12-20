@@ -172,7 +172,7 @@ export function createMcpServer(managerOrResolve: CaseManager | (() => CaseManag
   server.registerTool(
     'get_run_statistics',
     {
-      description: `${scope} Return statistics over recorded test-run results - use this when asked for stats or statistics, pass rates, flaky cases or progress since a commit: run counts by status, case/step totals with terminal pass rates, and per-case tallies (appearances, status counts, last result, flaky flag when both passed and failed were seen). Set sinceCommit to keep only runs whose baseCommit is that commit or a descendant of it in git history; excluded runs are reported by reason. For a quick overview only (suite totals, run count, last run) use get_project_summary instead.`,
+      description: `${scope} Return statistics over recorded test-run results - use this when asked for stats or statistics, pass rates, flaky cases, execution times or progress since a commit: run counts by status, case/step totals with terminal pass rates, duration aggregates (samples, total, average, min, max) for runs/cases/steps over stopped timings, and per-case tallies (appearances, status counts, last result, flaky flag when both passed and failed were seen, timing aggregates and last duration). Set sinceCommit to keep only runs whose baseCommit is that commit or a descendant of it in git history; excluded runs are reported by reason. For a quick overview only (suite totals, run count, last run) use get_project_summary instead.`,
       inputSchema: z.object({
         sinceCommit: z.string().min(1).optional(),
       }),
@@ -361,10 +361,52 @@ export function createMcpServer(managerOrResolve: CaseManager | (() => CaseManag
   server.registerTool(
     'finish_run',
     {
-      description: `${scope} Mark a run completed (sets finishedAt). Recording a result afterwards reopens it.`,
+      description: `${scope} Mark a run completed (sets finishedAt and stops running timers). Recording a result afterwards reopens it.`,
       inputSchema: z.object({ runId: z.string().min(1) }),
     },
     async ({ runId }) => textResult(resolveManager().finishRun(runId)),
+  );
+
+  const timingTargetSchema = z.object({
+    runId: z.string().min(1),
+    caseId: z.string().min(1).optional().describe('Case in the run; omit for the run-level timer'),
+    stepId: z.string().min(1).optional().describe('Step in the case (requires caseId)'),
+  });
+
+  server.registerTool(
+    'start_timing',
+    {
+      description: `${scope} Explicitly start (or restart) the execution timer for a run, a case (caseId) or a step (caseId + stepId). Marks and command runs start timers automatically; use this to override the start time.`,
+      inputSchema: timingTargetSchema,
+    },
+    async ({ runId, caseId, stepId }) => {
+      if (stepId && !caseId) throw new Error('stepId requires caseId');
+      const manager = resolveManager();
+      const run = stepId
+        ? manager.startStepTiming(runId, caseId!, stepId)
+        : caseId
+          ? manager.startCaseTiming(runId, caseId)
+          : manager.startRunTiming(runId);
+      return textResult(detailedRun(run));
+    },
+  );
+
+  server.registerTool(
+    'stop_timing',
+    {
+      description: `${scope} Explicitly stop the execution timer for a run, a case (caseId) or a step (caseId + stepId), recording finishedAt and durationMs. Idempotent when already stopped; fails when the target timer never started.`,
+      inputSchema: timingTargetSchema,
+    },
+    async ({ runId, caseId, stepId }) => {
+      if (stepId && !caseId) throw new Error('stepId requires caseId');
+      const manager = resolveManager();
+      const run = stepId
+        ? manager.stopStepTiming(runId, caseId!, stepId)
+        : caseId
+          ? manager.stopCaseTiming(runId, caseId)
+          : manager.stopRunTiming(runId);
+      return textResult(detailedRun(run));
+    },
   );
 
   server.registerTool(

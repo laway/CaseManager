@@ -13,6 +13,7 @@ import {
   type CaseStep,
   type CaseStepInput,
   type CommandRun,
+  type ExecutionTiming,
   type PreconditionInput,
   type PreconditionItem,
   type ProjectConfig,
@@ -65,6 +66,67 @@ function withStepIds(steps: CaseStepInput[]): CaseStep[] {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+export function formatDurationMs(ms: number): string {
+  const rounded = Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0;
+  if (rounded < 1000) return `${rounded}ms`;
+  if (rounded < 60000) {
+    const seconds = rounded / 1000;
+    return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)}s`;
+  }
+  const totalSeconds = Math.floor(rounded / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const rem = minutes % 60;
+  return rem ? `${hours}h ${rem}m` : `${hours}h`;
+}
+
+interface Timed {
+  timing?: ExecutionTiming;
+}
+
+function newTiming(at: string): ExecutionTiming {
+  return { startedAt: at, finishedAt: null, durationMs: null };
+}
+
+function ensureTiming(target: Timed, at: string): ExecutionTiming {
+  target.timing ??= newTiming(at);
+  return target.timing;
+}
+
+function startTiming(target: Timed, at: string): ExecutionTiming {
+  target.timing = newTiming(at);
+  return target.timing;
+}
+
+function stopTiming(target: Timed, at: string): void {
+  const timing = target.timing;
+  if (!timing || timing.finishedAt !== null) return;
+  const elapsed = Date.parse(at) - Date.parse(timing.startedAt);
+  timing.finishedAt = at;
+  timing.durationMs = Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0;
+}
+
+function reopenTiming(target: Timed): void {
+  const timing = target.timing;
+  if (timing && timing.finishedAt !== null) {
+    timing.finishedAt = null;
+    timing.durationMs = null;
+  }
+}
+
+function inferredStepStart(snap: RunCaseSnapshot, execution: CaseExecution, stepId: string, fallback: string): string {
+  const index = snap.steps.findIndex((s) => s.id === stepId);
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const previous = execution.steps[snap.steps[i]!.id]?.timing;
+    if (previous?.finishedAt) return previous.finishedAt;
+  }
+  const caseStart = execution.timing?.startedAt;
+  if (caseStart && Date.parse(caseStart) <= Date.parse(fallback)) return caseStart;
+  return fallback;
 }
 
 export function makeRunId(at: Date = new Date()): string {
@@ -235,6 +297,20 @@ export interface StatusCounts {
   pending: number;
 }
 
+export interface TimingStatistics {
+  /** Stopped timings with a recorded duration. */
+  samples: number;
+  totalMs: number;
+  averageMs: number | null;
+  minMs: number | null;
+  maxMs: number | null;
+}
+
+export interface CaseTimingStatistics extends TimingStatistics {
+  /** Case duration in the newest in-scope appearance, or null when it had none. */
+  lastDurationMs: number | null;
+}
+
 export interface CaseRunStatistics extends StatusCounts {
   caseId: string;
   /** Title/suite from the newest in-scope run snapshot containing the case. */
@@ -247,6 +323,7 @@ export interface CaseRunStatistics extends StatusCounts {
   lastRunId: string;
   /** Both passed and failed observed across in-scope appearances. */
   flaky: boolean;
+  timing: CaseTimingStatistics;
 }
 
 export interface RunStatistics {
@@ -269,8 +346,30 @@ export interface RunStatistics {
   runsByStatus: Record<RunStatus, number>;
   cases: StatusCounts & { total: number; terminal: number; passRate: number | null };
   steps: StatusCounts & { total: number; terminal: number; passRate: number | null };
+  /** Duration aggregates over stopped timings only. */
+  timing: {
+    runs: TimingStatistics;
+    cases: TimingStatistics;
+    steps: TimingStatistics;
+  };
   /** Per-case tallies over in-scope runs, sorted by case id. */
   perCase: CaseRunStatistics[];
+}
+
+function emptyTimingStats(): TimingStatistics {
+  return { samples: 0, totalMs: 0, averageMs: null, minMs: null, maxMs: null };
+}
+
+function addTimingSample(stats: TimingStatistics, durationMs: number): void {
+  stats.samples += 1;
+  stats.totalMs += durationMs;
+  stats.minMs = stats.minMs === null ? durationMs : Math.min(stats.minMs, durationMs);
+  stats.maxMs = stats.maxMs === null ? durationMs : Math.max(stats.maxMs, durationMs);
+}
+
+function finalizeTimingStats(stats: TimingStatistics): TimingStatistics {
+  stats.averageMs = stats.samples > 0 ? Math.round(stats.totalMs / stats.samples) : null;
+  return stats;
 }
 
 export interface PreconditionBlocker {
@@ -301,17 +400,33 @@ export function preconditionBlockers(run: TestRun, caseId: string): Precondition
   ];
 }
 
-function refreshRunStatus(run: TestRun): void {
+function stopCaseTimingIfTerminal(run: TestRun, caseId: string, at: string): void {
+  const snap = run.cases.find((c) => c.caseId === caseId);
+  const execution = run.executions[caseId];
+  if (!snap || !execution?.timing) return;
+  if ((TERMINAL_STATUSES as readonly Status[]).includes(deriveCaseStatus(snap.steps, execution))) stopTiming(execution, at);
+}
+
+function refreshRunStatus(run: TestRun, at: string = nowIso()): void {
+  const wasCompleted = run.status === 'completed';
   const derived = run.cases.map((c) => deriveCaseStatus(c.steps, run.executions[c.caseId]));
   const everyTerminal = run.cases.length > 0 && derived.every((s) => (TERMINAL_STATUSES as readonly Status[]).includes(s));
   if (everyTerminal) {
     run.status = 'completed';
-    run.finishedAt ??= nowIso();
+    run.finishedAt ??= at;
+    stopTiming(run, at);
     return;
   }
-  const anyTouched = Object.values(run.executions).some((e) => Object.keys(e.steps).length > 0);
-  run.status = anyTouched ? 'in-progress' : 'pending';
+  const anyTouched = Object.values(run.executions).some((e) => e.timing !== undefined || Object.keys(e.steps).length > 0);
+  if (!anyTouched) {
+    run.status = 'pending';
+    run.finishedAt = null;
+    delete run.timing;
+    return;
+  }
+  run.status = 'in-progress';
   run.finishedAt = null;
+  if (wasCompleted) reopenTiming(run);
 }
 
 export type RunStepCommandOutcome =
@@ -741,26 +856,33 @@ export class CaseManager {
     if (!snap.steps.some((s) => s.id === stepId)) {
       throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
     }
+    const at = nowIso();
     if (status === 'pending') {
       // Reset: drop the step execution entirely (including any commandRun
       // evidence). The case note/executor container is kept.
       const execution = this.ensureExecution(run, caseId);
       delete execution.steps[stepId];
+      reopenTiming(execution);
       if (opts.executor !== undefined) execution.executor = opts.executor;
-      refreshRunStatus(run);
+      refreshRunStatus(run, at);
       this.store.saveRun(run);
       return run;
     }
     const execution = this.ensureExecution(run, caseId);
     const previous = execution.steps[stepId];
+    ensureTiming(execution, at);
+    ensureTiming(run, at);
     execution.steps[stepId] = {
       status,
       note: opts.note ?? previous?.note ?? '',
-      updatedAt: nowIso(),
+      updatedAt: at,
+      timing: previous?.timing ?? newTiming(inferredStepStart(snap, execution, stepId, at)),
       ...(previous?.commandRun ? { commandRun: previous.commandRun } : {}),
     };
+    stopTiming(execution.steps[stepId]!, at);
     if (opts.executor !== undefined) execution.executor = opts.executor;
-    refreshRunStatus(run);
+    stopCaseTimingIfTerminal(run, caseId, at);
+    refreshRunStatus(run, at);
     this.store.saveRun(run);
     return run;
   }
@@ -782,26 +904,32 @@ export class CaseManager {
   ): TestRun {
     const run = this.store.loadRun(runId);
     const snap = this.snapshotCase(run, caseId);
+    const at = nowIso();
     if (status === 'pending') {
       // Reset the whole case: drop its execution record (steps, note, executor).
       delete run.executions[caseId];
-      refreshRunStatus(run);
+      refreshRunStatus(run, at);
       this.store.saveRun(run);
       return run;
     }
     const execution = this.ensureExecution(run, caseId);
+    ensureTiming(execution, at);
+    ensureTiming(run, at);
     for (const step of snap.steps) {
       const previous = execution.steps[step.id];
       execution.steps[step.id] = {
         status,
         note: previous?.note ?? '',
-        updatedAt: nowIso(),
+        updatedAt: at,
+        timing: previous?.timing ?? newTiming(inferredStepStart(snap, execution, step.id, at)),
         ...(previous?.commandRun ? { commandRun: previous.commandRun } : {}),
       };
+      stopTiming(execution.steps[step.id]!, at);
     }
     execution.note = opts.note ?? execution.note;
     if (opts.executor !== undefined) execution.executor = opts.executor;
-    refreshRunStatus(run);
+    stopCaseTimingIfTerminal(run, caseId, at);
+    refreshRunStatus(run, at);
     this.store.saveRun(run);
     return run;
   }
@@ -812,10 +940,106 @@ export class CaseManager {
 
   private finishRunLocked(runId: string): TestRun {
     const run = this.store.loadRun(runId);
+    const at = nowIso();
+    ensureTiming(run, at);
+    for (const execution of Object.values(run.executions)) {
+      for (const step of Object.values(execution.steps)) stopTiming(step, at);
+      stopTiming(execution, at);
+    }
     run.status = 'completed';
-    run.finishedAt ??= nowIso();
+    run.finishedAt ??= at;
+    stopTiming(run, at);
     this.store.saveRun(run);
     return run;
+  }
+
+  startRunTiming(runId: string): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      const at = nowIso();
+      startTiming(run, at);
+      if (run.status === 'completed') refreshRunStatus(run, at);
+      else {
+        run.status = 'in-progress';
+        run.finishedAt = null;
+      }
+      this.store.saveRun(run);
+      return run;
+    });
+  }
+
+  stopRunTiming(runId: string): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      if (!run.timing) throw new Error(`Timing for run "${runId}" has not been started`);
+      stopTiming(run, nowIso());
+      this.store.saveRun(run);
+      return run;
+    });
+  }
+
+  startCaseTiming(runId: string, caseId: string): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      this.snapshotCase(run, caseId);
+      const at = nowIso();
+      const execution = this.ensureExecution(run, caseId);
+      startTiming(execution, at);
+      ensureTiming(run, at);
+      refreshRunStatus(run, at);
+      this.store.saveRun(run);
+      return run;
+    });
+  }
+
+  stopCaseTiming(runId: string, caseId: string): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      this.snapshotCase(run, caseId);
+      const execution = run.executions[caseId];
+      if (!execution?.timing) throw new Error(`Timing for case "${caseId}" has not been started`);
+      stopTiming(execution, nowIso());
+      this.store.saveRun(run);
+      return run;
+    });
+  }
+
+  startStepTiming(runId: string, caseId: string, stepId: string): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      const snap = this.snapshotCase(run, caseId);
+      if (!snap.steps.some((s) => s.id === stepId)) {
+        throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
+      }
+      const at = nowIso();
+      const execution = this.ensureExecution(run, caseId);
+      let stepExec = execution.steps[stepId];
+      if (!stepExec) {
+        stepExec = { status: 'pending', note: '' };
+        execution.steps[stepId] = stepExec;
+      }
+      startTiming(stepExec, at);
+      ensureTiming(execution, at);
+      ensureTiming(run, at);
+      refreshRunStatus(run, at);
+      this.store.saveRun(run);
+      return run;
+    });
+  }
+
+  stopStepTiming(runId: string, caseId: string, stepId: string): TestRun {
+    return this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      const snap = this.snapshotCase(run, caseId);
+      if (!snap.steps.some((s) => s.id === stepId)) {
+        throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
+      }
+      const stepExec = run.executions[caseId]?.steps[stepId];
+      if (!stepExec?.timing) throw new Error(`Timing for step "${stepId}" of case "${caseId}" has not been started`);
+      stopTiming(stepExec, nowIso());
+      this.store.saveRun(run);
+      return run;
+    });
   }
 
   /** Permanently remove a run file (a mistaken or stale run). Case definitions are unaffected; snapshots live only in the run file. */
@@ -893,6 +1117,33 @@ export class CaseManager {
     });
   }
 
+  /** Start step/case/run timers before a command spawns, so step duration includes the command runtime. */
+  private beginCommandTiming(runId: string, caseId: string, stepId: string, at: string): void {
+    this.withRunLock(runId, () => {
+      const run = this.store.loadRun(runId);
+      const snap = this.snapshotCase(run, caseId);
+      if (!snap.steps.some((s) => s.id === stepId)) {
+        throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
+      }
+      const execution = this.ensureExecution(run, caseId);
+      ensureTiming(execution, at);
+      ensureTiming(run, at);
+      const previous = execution.steps[stepId];
+      if (!previous) {
+        execution.steps[stepId] = {
+          status: 'pending',
+          note: '',
+          updatedAt: at,
+          timing: newTiming(inferredStepStart(snap, execution, stepId, at)),
+        };
+      } else if (!previous.timing) {
+        previous.timing = newTiming(inferredStepStart(snap, execution, stepId, at));
+      }
+      refreshRunStatus(run, at);
+      this.store.saveRun(run);
+    });
+  }
+
   /** Persist a finished command run under the run lock, reloading fresh so concurrent marks made while the command ran are not overwritten. */
   private persistCommandRun(
     runId: string,
@@ -900,6 +1151,7 @@ export class CaseManager {
     stepId: string,
     commandRun: CommandRun,
     executor?: string,
+    startedAt?: string,
   ): TestRun {
     return this.withRunLock(runId, () => {
       const run = this.store.loadRun(runId);
@@ -907,16 +1159,21 @@ export class CaseManager {
       if (!snap.steps.some((s) => s.id === stepId)) {
         throw new Error(`Step "${stepId}" does not exist in case "${caseId}" of run "${run.id}"`);
       }
+      const at = nowIso();
+      const timingStart = startedAt ?? at;
       const execution = this.ensureExecution(run, caseId);
       const previous = execution.steps[stepId];
+      ensureTiming(execution, timingStart);
+      ensureTiming(run, timingStart);
       execution.steps[stepId] = {
         status: previous?.status ?? 'pending',
         note: previous?.note ?? '',
-        updatedAt: nowIso(),
+        updatedAt: at,
+        timing: previous?.timing ?? newTiming(inferredStepStart(snap, execution, stepId, timingStart)),
         commandRun,
       };
       if (executor !== undefined) execution.executor = executor;
-      refreshRunStatus(run);
+      refreshRunStatus(run, at);
       this.store.saveRun(run);
       return run;
     });
@@ -950,6 +1207,8 @@ export class CaseManager {
       return { requiresConfirmation: true, command: step.command, caseId, stepId };
     }
     const config = this.store.loadConfig();
+    const commandStartedAt = nowIso();
+    this.beginCommandTiming(runId, caseId, stepId, commandStartedAt);
     const result = await runCommand(step.command, {
       cwd: this.projectRoot,
       timeoutMs: config.commandTimeoutMs,
@@ -965,7 +1224,7 @@ export class CaseManager {
       confirmed: true,
       ranAt: nowIso(),
     };
-    const updated = this.persistCommandRun(runId, caseId, stepId, commandRun, opts.executor);
+    const updated = this.persistCommandRun(runId, caseId, stepId, commandRun, opts.executor, commandStartedAt);
     return { requiresConfirmation: false, commandRun, run: updated };
   }
 
@@ -1036,6 +1295,9 @@ export class CaseManager {
     const stepCounts: Record<Status, number> = { pending: 0, passed: 0, failed: 0, blocked: 0, skipped: 0 };
     let caseTotal = 0;
     let stepTotal = 0;
+    const runTiming = emptyTimingStats();
+    const caseTiming = emptyTimingStats();
+    const stepTiming = emptyTimingStats();
     const perCaseMap = new Map<string, CaseRunStatistics>();
     // Newest-first by createdAt (not run id, whose same-second random suffix
     // orders arbitrarily), so the first sighting of a case carries its
@@ -1043,15 +1305,20 @@ export class CaseManager {
     const orderedRuns = [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
     for (const runItem of orderedRuns) {
       runsByStatus[runItem.status] += 1;
+      if (runItem.timing?.durationMs != null) addTimingSample(runTiming, runItem.timing.durationMs);
       for (const snap of runItem.cases) {
         const execution = runItem.executions[snap.caseId];
         const derived = deriveCaseStatus(snap.steps, execution);
+        const caseDuration = execution?.timing?.durationMs ?? null;
         caseTotal += 1;
         caseCounts[derived] += 1;
+        if (caseDuration !== null) addTimingSample(caseTiming, caseDuration);
         for (const step of snap.steps) {
-          const stepStatus = execution?.steps[step.id]?.status ?? 'pending';
+          const stepExec = execution?.steps[step.id];
+          const stepStatus = stepExec?.status ?? 'pending';
           stepTotal += 1;
           stepCounts[stepStatus] += 1;
+          if (stepExec?.timing?.durationMs != null) addTimingSample(stepTiming, stepExec.timing.durationMs);
         }
         let entry = perCaseMap.get(snap.caseId);
         if (!entry) {
@@ -1068,9 +1335,11 @@ export class CaseManager {
             lastStatus: derived,
             lastRunId: runItem.id,
             flaky: false,
+            timing: { ...emptyTimingStats(), lastDurationMs: caseDuration },
           };
           perCaseMap.set(snap.caseId, entry);
         }
+        if (caseDuration !== null) addTimingSample(entry.timing, caseDuration);
         entry.appearances += 1;
         entry[derived] += 1;
       }
@@ -1078,6 +1347,7 @@ export class CaseManager {
     const perCase = [...perCaseMap.values()];
     for (const entry of perCase) {
       entry.flaky = entry.passed > 0 && entry.failed > 0;
+      finalizeTimingStats(entry.timing);
     }
     perCase.sort((a, b) => a.caseId.localeCompare(b.caseId));
 
@@ -1100,6 +1370,11 @@ export class CaseManager {
       runsByStatus,
       cases: totals(caseTotal, caseCounts),
       steps: totals(stepTotal, stepCounts),
+      timing: {
+        runs: finalizeTimingStats(runTiming),
+        cases: finalizeTimingStats(caseTiming),
+        steps: finalizeTimingStats(stepTiming),
+      },
       perCase,
     };
   }

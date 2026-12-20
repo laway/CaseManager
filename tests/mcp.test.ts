@@ -132,6 +132,8 @@ test('MCP server over stdio: initialize, tools/list, and a full case-run-mark lo
       'set_precondition_checked',
       'finish_run',
       'delete_run',
+      'start_timing',
+      'stop_timing',
     ]) {
       assert.ok(tools.includes(expected), `tools/list must include ${expected}`);
     }
@@ -158,6 +160,21 @@ test('MCP server over stdio: initialize, tools/list, and a full case-run-mark lo
 
     const run = (await client.callTool('create_run', { title: 'MCP run', caseIds: ['mcp-case'] })) as { id: string; status: string };
     assert.equal(run.status, 'pending');
+
+    const timingStarted = (await client.callTool('start_timing', {
+      runId: run.id,
+      caseId: 'mcp-case',
+      stepId: 's1',
+    })) as { timing: { finishedAt: string | null }; executions: Record<string, { steps: Record<string, { timing?: { finishedAt: string | null } }> }> };
+    assert.equal(timingStarted.timing.finishedAt, null);
+    assert.equal(timingStarted.executions['mcp-case']!.steps['s1']!.timing!.finishedAt, null);
+    const timingStopped = (await client.callTool('stop_timing', {
+      runId: run.id,
+      caseId: 'mcp-case',
+      stepId: 's1',
+    })) as { executions: Record<string, { steps: Record<string, { timing?: { finishedAt: string | null; durationMs: number | null } }> }> };
+    assert.ok(timingStopped.executions['mcp-case']!.steps['s1']!.timing!.finishedAt);
+    assert.equal(typeof timingStopped.executions['mcp-case']!.steps['s1']!.timing!.durationMs, 'number');
 
     const preview = (await client.callTool('run_step_command', { runId: run.id, caseId: 'mcp-case', stepId: 's2' })) as {
       requiresConfirmation: boolean;

@@ -2,11 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import { watch, type FSWatcher } from 'node:fs';
 import { userInfo } from 'node:os';
-import { CaseManager, deriveCaseStatus, diffCases, diffRun, diffRunsList, formatStepProgress, preconditionBlockers, summarizeRun, type RunSummary, type SnapshotChange } from '../core/manager.js';
+import { CaseManager, deriveCaseStatus, diffCases, diffRun, diffRunsList, formatDurationMs, formatStepProgress, preconditionBlockers, summarizeRun, type RunSummary, type SnapshotChange } from '../core/manager.js';
 import { listKnownProjects, rememberProject, resolveProjectPath, type KnownProject } from '../core/projects.js';
 import { jsonDirSignature } from '../core/store.js';
 import { checkForUpdate } from '../core/update.js';
-import type { CaseExecution, CommandRun, RunCaseSnapshot, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
+import type { CaseExecution, CommandRun, ExecutionTiming, RunCaseSnapshot, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
 import {
   RUN_STATUS_SHAPES,
   STATUS_SHAPES,
@@ -26,6 +26,12 @@ type PendingConfirm = { kind: 'command' } | { kind: 'mark-case'; status: Termina
 type PendingMark = { scope: 'step' | 'case'; status: TerminalStatus; returnTo: 'detail' | 'runCases' } | null;
 
 const STATUS_LABELS: Record<Status, string> = { pending: 'PEND', passed: 'PASS', failed: 'FAIL', blocked: 'BLOCK', skipped: 'SKIP' };
+
+function timingSummary(timing: ExecutionTiming | undefined): string | null {
+  if (!timing) return null;
+  if (timing.finishedAt === null || timing.durationMs === null) return 'running';
+  return formatDurationMs(timing.durationMs);
+}
 
 /** Shape + text label stay the signal; the theme colour is reinforcement, never the only cue. */
 function StatusTag({ status, theme }: { status: Status; theme: TuiTheme }) {
@@ -1558,6 +1564,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         {compact || run.status === 'completed' ? null : (
           <Text color={theme.muted}>Steps: {stepProgressText(summary, 'Steps: '.length, width)}</Text>
         )}
+        {run.timing ? <Text color={theme.muted}>Time: {timingSummary(run.timing)}</Text> : null}
         {compact ? null : (
           <Text color={theme.muted}>Project: {projectName} ({truncate(manager?.projectRoot ?? '', Math.max(10, width - 12 - projectName.length))})</Text>
         )}
@@ -1583,10 +1590,12 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             const idx = start + i;
             const derived = deriveCaseStatus(snap.steps, run.executions[snap.caseId]);
             const selected = idx === caseIdx && runPreIdx === null;
+            const caseTime = timingSummary(run.executions[snap.caseId]?.timing);
+            const caseLabel = `${snap.caseId} - ${snap.titleSnapshot}${caseTime ? ` - time ${caseTime}` : ''}`;
             return (
               <Text key={snap.caseId} bold={selected} color={selected ? theme.selection : theme.foreground}>
                 {selected ? '> ' : '  '}
-                <StatusTag status={derived} theme={theme} /> {truncate(`${snap.caseId} - ${snap.titleSnapshot}`, width - 12)}
+                <StatusTag status={derived} theme={theme} /> {truncate(caseLabel, width - 12)}
               </Text>
             );
           })
@@ -1636,13 +1645,14 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     const stepLines = (step: TestCase['steps'][number]): number => {
       const stepExec = execution?.steps[step.id];
       if (!wrapOn) {
-        return 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0) + (stepExec?.note ? 1 : 0) + (stepExec?.commandRun ? 1 : 0);
+        return 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0) + (stepExec?.note ? 1 : 0) + (stepExec?.timing ? 1 : 0) + (stepExec?.commandRun ? 1 : 0);
       }
       return (
         wrapText(step.action, Math.max(10, width - 18)).length +
         (step.expected ? wrapText(step.expected, Math.max(10, width - 18)).length : 0) +
         (step.command ? wrapText(step.command, Math.max(10, width - 18)).length : 0) +
         (stepExec?.note ? wrapText(stepExec.note, Math.max(10, width - 18)).length : 0) +
+        (stepExec?.timing ? 1 : 0) +
         (stepExec?.commandRun ? 1 : 0)
       );
     };
@@ -1689,6 +1699,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
           Suite: {currentCase.suite}
           {currentCase.tags.length ? `  Tags: ${currentCase.tags.join(', ')}` : ''}
         </Text>
+        {execution?.timing ? <Text color={theme.muted}>Time: {timingSummary(execution.timing)}</Text> : null}
         {opts.showProject ? (
           <Text color={theme.muted}>Project: {projectName} ({truncate(manager?.projectRoot ?? '', Math.max(12, width - 12))})</Text>
         ) : null}
@@ -1729,6 +1740,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
               {step.expected ? field('      expected: ', step.expected, theme.muted, 'expected') : null}
               {step.command ? field('      command: ', step.command, theme.command, 'command') : null}
               {stepExec?.note ? field('      note: ', stepExec.note, theme.muted, 'note') : null}
+              {stepExec?.timing ? <Text color={theme.muted}>{'      '}time: {timingSummary(stepExec.timing)}</Text> : null}
               {stepExec?.commandRun ? (
                 <Text color={theme.muted}>
                   {'      '}

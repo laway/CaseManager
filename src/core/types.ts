@@ -128,6 +128,13 @@ export const TestCaseSchema = z.object({
 });
 export type TestCase = z.infer<typeof TestCaseSchema>;
 
+export const ExecutionTimingSchema = z.object({
+  startedAt: z.string().min(1),
+  finishedAt: z.string().nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
+});
+export type ExecutionTiming = z.infer<typeof ExecutionTimingSchema>;
+
 export const CommandRunSchema = z.object({
   command: z.string().min(1),
   exitCode: z.number().int().nullable(),
@@ -144,6 +151,7 @@ export const StepExecutionSchema = z.object({
   status: StatusSchema,
   note: z.string(),
   updatedAt: z.string().optional(),
+  timing: ExecutionTimingSchema.optional(),
   commandRun: CommandRunSchema.optional(),
 });
 export type StepExecution = z.infer<typeof StepExecutionSchema>;
@@ -151,6 +159,7 @@ export type StepExecution = z.infer<typeof StepExecutionSchema>;
 export const CaseExecutionSchema = z.object({
   note: z.string(),
   executor: z.string(),
+  timing: ExecutionTimingSchema.optional(),
   steps: z.record(z.string(), StepExecutionSchema),
   // Checked-off case preconditions in this run, keyed by precondition id (AL-14).
   preconditions: z.record(z.string(), PreconditionCheckSchema).optional(),
@@ -174,6 +183,7 @@ export const RunSchema = z.object({
   status: RunStatusSchema,
   createdAt: z.string().min(1),
   finishedAt: z.string().nullable(),
+  timing: ExecutionTimingSchema.optional(),
   baseCommit: z.string().nullable(),
   // Optional run-level setup checklist captured at creation (AL-14), and the
   // checks recorded against it, keyed by precondition id.

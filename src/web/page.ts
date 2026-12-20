@@ -174,6 +174,26 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
     var c = summary.counts;
     return c.passed + ' passed, ' + c.failed + ' failed, ' + c.blocked + ' blocked, ' + c.skipped + ' skipped, ' + c.pending + ' pending (of ' + summary.totalCases + ')';
   }
+  function fmtDuration(ms) {
+    var n = Math.max(0, Math.round(Number(ms) || 0));
+    if (n < 1000) return n + 'ms';
+    if (n < 60000) {
+      var s = n / 1000;
+      return (Math.round(s * 10) / 10) + 's';
+    }
+    var total = Math.floor(n / 1000);
+    var m = Math.floor(total / 60);
+    var sec = total % 60;
+    if (m < 60) return sec ? m + 'm ' + sec + 's' : m + 'm';
+    var h = Math.floor(m / 60);
+    var rem = m % 60;
+    return rem ? h + 'h ' + rem + 'm' : h + 'h';
+  }
+  function timingText(timing) {
+    if (!timing) return '';
+    if (timing.finishedAt == null || timing.durationMs == null) return 'running since ' + timing.startedAt;
+    return fmtDuration(timing.durationMs) + ' (' + timing.startedAt + ' -> ' + timing.finishedAt + ')';
+  }
 
   /* ---------- modal ---------- */
   function openModal(title, bodyHtml, confirmLabel, handler) {
@@ -285,9 +305,10 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
       var pre = snap.preconditions || [];
       var done = pre.filter(function (p) { return exec && exec.preconditions && exec.preconditions[p.id]; }).length;
       var preText = pre.length ? ' - preconditions ' + done + '/' + pre.length + ' checked' : '';
+      var caseTime = exec && exec.timing ? ' - time ' + timingText(exec.timing) : '';
       html += '<div class="row">' + statusTag(snap.derivedStatus)
         + '<button type="button" data-action="open-case" data-id="' + esc(snap.caseId) + '">' + esc(snap.caseId) + ' - ' + esc(snap.titleSnapshot) + '</button>'
-        + '<span class="muted">' + esc(preText) + '</span><span class="spacer"></span>'
+        + '<span class="muted">' + esc(preText + caseTime) + '</span><span class="spacer"></span>'
         + '<button type="button" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="passed">Pass</button>'
         + '<button type="button" data-action="case-fail" data-id="' + esc(snap.caseId) + '">Fail</button>'
         + '<button type="button" data-action="case-reset" data-id="' + esc(snap.caseId) + '">Reset</button>'
@@ -304,6 +325,7 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
     var html = '<p><button type="button" data-action="back-runs">&lt; Test Runs</button></p>';
     html += '<h1>Run ' + esc(run.id) + ' - ' + esc(run.title) + '</h1>';
     html += '<div>' + runStatusTag(run.status) + ' <span class="muted">- ' + esc(countsLine(run.summary)) + '</span></div>';
+    if (run.timing) html += '<div class="muted">Time: ' + esc(timingText(run.timing)) + '</div>';
     html += projectLine();
     html += '<p><label class="muted">Filter cases:</label> <input id="runSearch" type="search" value="' + esc(state.runFilter) + '" placeholder="substring"></p>';
     if (run.preconditions && run.preconditions.length) {
@@ -335,6 +357,7 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
         + ' <button type="button" data-action="cmd-run" data-id="' + esc(step.id) + '">Run</button></div>';
     }
     if (stepExec && stepExec.note) html += '<div class="field"><span class="k">note:</span> ' + esc(stepExec.note) + '</div>';
+    if (stepExec && stepExec.timing) html += '<div class="field muted">time: ' + esc(timingText(stepExec.timing)) + '</div>';
     if (stepExec && stepExec.commandRun) {
       var cr = stepExec.commandRun;
       html += '<div class="field muted">last run: exit=' + (cr.exitCode == null ? 'null' : cr.exitCode) + ' ' + cr.durationMs + 'ms' + (cr.timedOut ? ' TIMED OUT' : '') + '</div>';
@@ -359,6 +382,7 @@ label.chk{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
     var html = '<p><button type="button" data-action="back-run">&lt; Cases in run</button></p>';
     html += '<h1>' + statusTag(snap.derivedStatus) + ' ' + esc(snap.caseId) + ' - ' + esc(snap.titleSnapshot) + '</h1>';
     html += '<div class="muted">Suite: ' + esc(snap.suite) + (snap.tags.length ? '  Tags: ' + esc(snap.tags.join(', ')) : '') + '</div>';
+    if (exec && exec.timing) html += '<div class="muted">Case time: ' + esc(timingText(exec.timing)) + '</div>';
     html += projectLine();
     var pre = snap.preconditions || [];
     if (pre.length) {
