@@ -1191,6 +1191,18 @@ footer .brand-mark {
   font-family: var(--mono);
 }
 
+.footer-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-top: 1rem;
+}
+
+.footer-badges img {
+  display: block;
+}
+
 /* Medium screens */
 
 @media (max-width: 1000px) {
