@@ -218,6 +218,8 @@ a.anchor:hover{color:var(--accent);text-decoration:underline}
 .reply{border-radius:var(--radius);padding:4px 6px}
 .reply .thread-text{margin-left:32px}
 .thread-actions{display:flex;gap:4px;margin:6px 0 0 26px}
+.step-comments{padding:0 16px 14px 52px}
+.step-comments .thread{background:var(--surface-2)}
 .waiting{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--blocked)}
 .composer{margin-top:12px;border:1px solid var(--border-strong);border-radius:var(--radius-lg);background:var(--surface);overflow:hidden}
 .composer:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -280,6 +282,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
   .col-progress{display:none}
   .step-body{grid-template-columns:24px minmax(0,1fr)}
   .step-body > .pill{grid-column:2}
+  .step-comments{padding-left:16px}
 }
 </style>
 </head>
@@ -704,7 +707,10 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
       + '<input type="text" data-keep="note:' + esc(state.run.id + ':' + snap.caseId + ':' + step.id) + '" placeholder="Note (optional, saved with the mark)" aria-label="Note for step ' + esc(step.id) + '">'
       + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="comment" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Comment</button>'
       + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="question" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Ask</button></div>';
-    return '<li class="step tone-' + esc(st) + '">' + stepBody(step, index, st === 'pending' ? '' : statusPill(st), extra) + foot + '</li>';
+    var all = state.run.comments || [];
+    var threads = all.filter(function (c) { return !c.replyTo && c.caseId === snap.caseId && c.stepId === step.id; }).reverse();
+    var talk = threads.length ? '<div class="step-comments"><div class="threads">' + threads.map(function (c) { return threadHtml(c, all, snap.caseId, true); }).join('') + '</div></div>' : '';
+    return '<li class="step tone-' + esc(st) + '">' + stepBody(step, index, st === 'pending' ? '' : statusPill(st), extra) + talk + foot + '</li>';
   }
 
   function caseHead(id, title, suite, tags, extraMeta) {
@@ -753,14 +759,14 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
     state.knownReplies[run.id] = next;
   }
   function avatar(name) { return '<span class="avatar" aria-hidden="true">' + esc((name || '?').charAt(0)) + '</span>'; }
-  function threadHtml(c, all, caseId) {
+  function threadHtml(c, all, caseId, inStep) {
     var replies = all.filter(function (r) { return r.replyTo === c.id; });
     var status = c.resolved ? pill('passed', 'Resolved')
       : replies.length ? pill('progress', 'Open')
         : '<span class="waiting"><span class="spinner" role="img" aria-label="waiting for an answer"></span>Waiting for an answer</span>';
     var anchor = '';
     if (!caseId && c.caseId) anchor = '<a class="anchor" href="' + runHref(state.run.id, c.caseId) + '">' + esc(c.caseId + (c.stepId ? ' / ' + c.stepId : '')) + '</a>';
-    else if (c.stepId) anchor = '<span class="anchor">step ' + esc(c.stepId) + '</span>';
+    else if (c.stepId && !inStep) anchor = '<span class="anchor">step ' + esc(c.stepId) + '</span>';
     var html = '<article class="thread"><div class="thread-head">' + avatar(c.author) + '<span class="author">' + esc(c.author || 'Anonymous') + '</span>'
       + '<span class="kind kind-' + esc(c.kind) + '">' + esc(KIND[c.kind] || c.kind) + '</span>' + anchor
       + '<span class="sub" title="' + esc(c.createdAt) + '">' + esc(fmtDate(c.createdAt)) + '</span><span class="spacer"></span>' + status + '</div>'
@@ -781,9 +787,12 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
   }
   function commentsHtml(caseId) {
     var all = state.run.comments || [];
-    var top = all.filter(function (c) { return !c.replyTo && (caseId ? c.caseId === caseId : true); });
-    var html = '<section class="section"><h3>Comments and questions' + (top.length ? ' <span class="count">' + top.length + '</span>' : '') + '</h3>';
-    if (!top.length) html += '<p class="muted-p">Nothing yet. Leave a note for the team or ask the agent a question.</p>';
+    /* Newest first (stored oldest first). On a case, step threads sit under their step instead. */
+    var snap = caseId ? findSnap(caseId) : null;
+    var onStep = function (c) { return !!(snap && c.stepId && snap.steps.some(function (s) { return s.id === c.stepId; })); };
+    var top = all.filter(function (c) { return !c.replyTo && (caseId ? c.caseId === caseId && !onStep(c) : true); }).reverse();
+    var html = '<section class="section"><h3>' + (caseId ? 'Comments on the case' : 'Comments and questions') + (top.length ? ' <span class="count">' + top.length + '</span>' : '') + '</h3>';
+    if (!top.length) html += '<p class="muted-p">' + (caseId ? 'None on the case as a whole. Comments on a step appear under that step.' : 'Nothing yet. Leave a note for the team or ask the agent a question.') + '</p>';
     else html += '<div class="threads">' + top.map(function (c) { return threadHtml(c, all, caseId); }).join('') + '</div>';
     html += '<div class="composer"><textarea rows="3" data-keep="compose:' + esc(state.run.id + ':' + (caseId || '')) + '" placeholder="' + (caseId ? 'Comment on this case or ask a question' : 'Comment on this run or ask a question') + '" aria-label="New comment or question"></textarea>'
       + '<div class="composer-actions"><button type="button" class="btn" data-action="compose" data-kind="question" data-case="' + esc(caseId || '') + '">Ask question</button>'

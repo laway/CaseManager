@@ -1747,33 +1747,52 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     const casePreItems = currentCase.preconditions ?? [];
     // Precondition heading + items, plus the Steps heading when the block is shown.
     const casePreLines = casePreItems.length ? casePreItems.length + 2 : 0;
-    // Comments on this case (newest three threads), each followed by its replies; they spend from the same budget.
+    // Comments on this case, newest thread first (three at most per place), each followed by its replies:
+    // a step's threads sit under that step, the rest under the steps. They spend from the same budget.
+    type CommentLine = { key: string; text: string; color: string | undefined; bold?: boolean; inverse?: boolean };
     const allComments = run?.comments ?? [];
-    const commentLines: { key: string; text: string; color: string | undefined; bold?: boolean; inverse?: boolean }[] = [];
     const spinner = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10]!;
-    for (const cm of allComments.filter((x) => !x.replyTo && x.caseId === currentCase.caseId).slice(-3)) {
-      const replies = allComments.filter((x) => x.replyTo === cm.id);
-      const waiting = !cm.resolved && replies.length === 0;
-      commentLines.push({
-        key: cm.id,
-        text: `${cm.resolved ? '[done]' : waiting ? spinner : '[open]'} ${cm.kind} ${cm.id}${cm.stepId ? ` [${cm.stepId}]` : ''} ${cm.author || '-'}: ${cm.text}`,
-        color: cm.resolved ? theme.muted : theme.warning,
-      });
-      for (const r of replies) {
-        // A fresh reply blinks (1.5s), holds green (1s), then settles to the normal colour (1s).
-        const age = Date.now() - (arrivedAt.current.get(r.id) ?? 0);
-        const blinkOn = age < 1500 && Math.floor(age / 250) % 2 === 0;
-        commentLines.push({
-          key: r.id,
-          text: `    -> ${r.id} ${r.author || '-'}: ${r.text}`,
-          color: age < 2500 ? theme.status.passed : theme.foreground,
-          bold: age < 2500,
-          inverse: blinkOn,
+    const threadLines = (threads: typeof allComments, indent: string): CommentLine[] => {
+      const lines: CommentLine[] = [];
+      for (const cm of threads) {
+        const replies = allComments.filter((x) => x.replyTo === cm.id);
+        const waiting = !cm.resolved && replies.length === 0;
+        lines.push({
+          key: cm.id,
+          text: `${indent}${cm.resolved ? '[done]' : waiting ? spinner : '[open]'} ${cm.kind} ${cm.id} ${cm.author || '-'}: ${cm.text}`,
+          color: cm.resolved ? theme.muted : theme.warning,
         });
+        for (const r of replies) {
+          // A fresh reply blinks (1.5s), holds green (1s), then settles to the normal colour (1s).
+          const age = Date.now() - (arrivedAt.current.get(r.id) ?? 0);
+          const blinkOn = age < 1500 && Math.floor(age / 250) % 2 === 0;
+          lines.push({
+            key: r.id,
+            text: `${indent}    -> ${r.id} ${r.author || '-'}: ${r.text}`,
+            color: age < 2500 ? theme.status.passed : theme.foreground,
+            bold: age < 2500,
+            inverse: blinkOn,
+          });
+        }
       }
+      return lines;
+    };
+    // Stored oldest first, so reversing gives newest first.
+    const caseThreads = allComments.filter((x) => !x.replyTo && x.caseId === currentCase.caseId).reverse();
+    const stepIds = new Set(currentCase.steps.map((s) => s.id));
+    const stepCommentLines = new Map<string, CommentLine[]>();
+    for (const step of currentCase.steps) {
+      const lines = threadLines(caseThreads.filter((x) => x.stepId === step.id).slice(0, 3), '      ');
+      if (lines.length) stepCommentLines.set(step.id, lines);
     }
+    const commentLines = threadLines(caseThreads.filter((x) => !x.stepId || !stepIds.has(x.stepId)).slice(0, 3), '');
     const [start, end] = fitStepRange(currentCase.steps.length, stepIdx, Math.max(1, stepLineBudget - 4 - casePreLines - commentLines.length), (i) =>
-      stepLines(currentCase.steps[i]!),
+      stepLines(currentCase.steps[i]!) + (stepCommentLines.get(currentCase.steps[i]!.id)?.length ?? 0),
+    );
+    const renderCommentLine = (l: CommentLine) => (
+      <Text key={l.key} color={l.color} bold={l.bold} inverse={l.inverse}>
+        {truncate(l.text, width)}
+      </Text>
     );
     const field = (prefix: string, body: string, color: string | undefined, key: string) => {
       if (!wrapOn) {
@@ -1857,6 +1876,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
                   last run: exit={stepExec.commandRun.exitCode ?? 'null'} {stepExec.commandRun.durationMs}ms{stepExec.commandRun.timedOut ? ' TIMED OUT' : ''}
                 </Text>
               ) : null}
+              {stepCommentLines.get(step.id)?.map(renderCommentLine)}
             </Box>
           );
         })}
@@ -1877,11 +1897,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             <Text color={theme.foreground}>Case note: {truncate(execution.note, width - 12)}</Text>
           )
         ) : null}
-        {commentLines.map((l) => (
-          <Text key={l.key} color={l.color} bold={l.bold} inverse={l.inverse}>
-            {truncate(l.text, width)}
-          </Text>
-        ))}
+        {commentLines.map(renderCommentLine)}
       </Box>
     );
   }
