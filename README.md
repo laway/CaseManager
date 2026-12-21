@@ -56,7 +56,7 @@ The same core powers four front-ends - a full-screen TUI, a web UI, a scriptable
 
   ![CaseManager TUI - run setup preconditions and cases sections](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-cases.png)
 
-- **Web UI** - `casemanager web` serves the TUI's operations in the browser (default `http://127.0.0.1:3000`, loopback only unless `--host` says otherwise): browse runs and cases, create and duplicate runs, mark steps and cases with notes, tick preconditions, and run command steps behind a confirmation dialog that shows the exact command. It reloads live when the JSON files change, and carries the same nine themes plus compact/wrap toggles. Built on `node:http` alone - no new dependency.
+- **Web UI** - `casemanager web` serves the TUI's operations in the browser (default `http://127.0.0.1:3000`, loopback only unless `--host` says otherwise): browse runs and cases, create and duplicate runs, mark steps and cases with notes, tick preconditions, and run command steps behind a confirmation dialog that shows the exact command. A sidebar leads to runs and cases; a run opens as a case list beside the selected case, and each page has its own URL, so the browser's back button works. It has its own light and dark appearance (Auto follows the system), keeps what you are typing when it reloads live after the JSON files change, and works on a phone-width screen. Built on `node:http` alone - no new dependency.
 
   ![CaseManager web UI - run setup preconditions and cases](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-ui.png)
 
