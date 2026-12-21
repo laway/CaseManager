@@ -194,6 +194,7 @@ ol.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;g
 .step-extra{grid-column:2 / -1}
 .step-body > .pill{align-self:start}
 .step-time{font-size:12.5px;color:var(--text-3);margin-top:8px}
+.foot-mark,.foot-note{display:contents}
 .note{margin-top:10px;padding:8px 12px;border-radius:var(--radius);background:color-mix(in srgb,var(--tone) 9%,transparent);font-size:13.5px;white-space:pre-wrap;overflow-wrap:anywhere}
 .cmd{display:flex;align-items:center;gap:8px;margin-top:10px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);padding:5px 5px 5px 12px}
 .cmd code{flex:1;min-width:0;font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -272,16 +273,40 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
 }
 @media (max-width:720px){
   .app{grid-template-columns:1fr;grid-template-rows:auto 1fr;height:auto;min-height:100vh}
-  .sidebar{flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;border-right:0;border-bottom:1px solid var(--border)}
-  .project,.executor,.update{display:none}
+  /* One slim, sticky top bar: logo, nav, appearance, help icon. */
+  .sidebar{position:sticky;top:0;z-index:10;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:6px;padding:6px 10px;border-right:0;border-bottom:1px solid var(--border);overflow:visible}
+  .brand{padding:0}
+  .brand-name,.project,.executor,.update,.hide-sm{display:none}
   .nav{flex-direction:row}
-  .sidebar-foot{flex-direction:row;align-items:center;margin:0 0 0 auto;padding:0}
+  .nav-item{padding:5px 8px;white-space:nowrap}
+  .nav-item svg{display:none}
+  .sidebar-foot{flex-direction:row;align-items:center;gap:4px;margin:0 0 0 auto;padding:0}
+  .sidebar-foot .seg button{padding:2px 7px}
+  .help-btn{padding:4px 6px}
   main{overflow:visible}
-  .page,.page-split{padding:20px 14px 32px}
+  .page,.page-split{padding:14px 14px 32px}
+  .page-head,.page-split .page-head{margin-bottom:12px}
+  /* Title and its action share one row; the action shrinks to its icon. */
+  .head-row{flex-wrap:nowrap;gap:10px}
+  .head-row > div{min-width:0}
+  h1{font-size:19px}
+  .head-row > .btn{padding:6px 8px}
+  .meta{margin-top:6px;gap:4px 10px}
+  .head-bar{margin-top:10px}
   .detail{padding:16px 14px 40px}
+  .actionbar{flex-wrap:nowrap;gap:6px}
+  .actionbar .btn{flex:1 1 0;min-width:0;padding:6px 4px}
+  .actionbar .tone-ico{display:none}
+  /* Step footer: the marks on one row, the note with Comment/Ask under it. */
+  .step-foot{flex-direction:column;align-items:stretch;padding:8px 10px}
+  .foot-mark,.foot-note{display:flex;align-items:center;gap:6px}
+  .foot-mark .seg{flex:1}
+  .foot-mark .seg button{flex:1}
   .col-progress{display:none}
   .step-body{grid-template-columns:24px minmax(0,1fr)}
-  .step-body > .pill{grid-column:2}
+  .step-body > .pill{grid-column:2;justify-self:start}
+  .thread-text,.replies,.reply .thread-text{margin-left:0}
+  .thread-actions{margin-left:-6px}
   .step-comments{padding-left:16px}
 }
 </style>
@@ -289,7 +314,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
 <body>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span>CaseManager</span></div>
+    <div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="brand-name">CaseManager</span></div>
     <div class="project" id="projName"></div>
     <nav class="nav" aria-label="Main">
       <a class="nav-item" id="navRuns" href="#/runs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>Test runs</a>
@@ -303,7 +328,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
         <button type="button" data-action="appearance" data-id="light" aria-pressed="false">Light</button>
         <button type="button" data-action="appearance" data-id="dark" aria-pressed="false">Dark</button>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm help-btn" data-action="help"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14M12 17h.01"/></svg>Help</button>
+      <button type="button" class="btn btn-ghost btn-sm help-btn" data-action="help" aria-label="Help"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14M12 17h.01"/></svg><span class="hide-sm">Help</span></button>
     </div>
   </aside>
   <main id="view"></main>
@@ -629,7 +654,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
       + '<div class="head-row"><div><h1>' + esc(run.title) + '</h1><div class="meta">' + runPill(run.status)
       + '<span>' + esc(countsText(run.summary.counts, run.summary.totalCases)) + '</span>'
       + (run.timing ? '<span>Time ' + esc(timingText(run.timing)) + '</span>' : '') + '</div></div>'
-      + '<button type="button" class="btn" data-action="handoff">' + ICON.send + 'Send to agent</button></div>'
+      + '<button type="button" class="btn" data-action="handoff" aria-label="Send to agent">' + ICON.send + '<span class="hide-sm">Send to agent</span></button></div>'
       + '<div class="head-bar">' + bar(run.summary.counts, run.summary.totalCases) + '</div></header>'
       + '<div class="split"><section class="pane-list" aria-label="Cases in this run">'
       + '<div class="pane-tools"><div class="search">' + ICON.search + '<input type="search" id="runSearch" value="' + esc(state.runFilter) + '" placeholder="Filter cases" aria-label="Filter cases" autocomplete="off"></div></div>'
@@ -702,11 +727,11 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
       seg += '<button type="button" class="tone-' + s + '" data-action="step-mark" data-id="' + esc(step.id) + '" data-status="' + s + '" aria-pressed="' + (st === s) + '">' + VERB[s] + '</button>';
     });
     seg += '</div>';
-    var foot = '<div class="step-foot">' + seg
+    var foot = '<div class="step-foot"><div class="foot-mark">' + seg
       + (st !== 'pending' ? '<button type="button" class="btn btn-ghost btn-sm" data-action="step-mark" data-id="' + esc(step.id) + '" data-status="pending">Reset</button>' : '')
-      + '<input type="text" data-keep="note:' + esc(state.run.id + ':' + snap.caseId + ':' + step.id) + '" placeholder="Note (optional, saved with the mark)" aria-label="Note for step ' + esc(step.id) + '">'
+      + '</div><div class="foot-note"><input type="text" data-keep="note:' + esc(state.run.id + ':' + snap.caseId + ':' + step.id) + '" placeholder="Note (optional, saved with the mark)" aria-label="Note for step ' + esc(step.id) + '">'
       + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="comment" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Comment</button>'
-      + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="question" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Ask</button></div>';
+      + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="question" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Ask</button></div></div>';
     var all = state.run.comments || [];
     var threads = all.filter(function (c) { return !c.replyTo && c.caseId === snap.caseId && c.stepId === step.id; }).reverse();
     var talk = threads.length ? '<div class="step-comments"><div class="threads">' + threads.map(function (c) { return threadHtml(c, all, snap.caseId, true); }).join('') + '</div></div>' : '';
@@ -726,10 +751,10 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
       + caseHead(snap.caseId, snap.titleSnapshot, snap.suite, snap.tags,
         statusPill(snap.derivedStatus) + (ex && ex.timing ? '<span>Time ' + esc(timingText(ex.timing)) + '</span>' : ''));
     html += '<div class="actionbar" role="group" aria-label="Mark the whole case">'
-      + '<button type="button" class="btn tone-passed" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="passed"><span class="tone-ico">' + ICON.check + '</span>Pass case</button>'
-      + '<button type="button" class="btn" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="failed">Fail case</button>'
-      + '<button type="button" class="btn" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="blocked">Block case</button>'
-      + '<button type="button" class="btn" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="skipped">Skip case</button>'
+      + '<button type="button" class="btn tone-passed" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="passed"><span class="tone-ico">' + ICON.check + '</span>Pass<span class="hide-sm"> case</span></button>'
+      + '<button type="button" class="btn" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="failed">Fail<span class="hide-sm"> case</span></button>'
+      + '<button type="button" class="btn" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="blocked">Block<span class="hide-sm"> case</span></button>'
+      + '<button type="button" class="btn" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="skipped">Skip<span class="hide-sm"> case</span></button>'
       + (snap.derivedStatus !== 'pending' ? '<button type="button" class="btn btn-ghost" data-action="case-reset" data-id="' + esc(snap.caseId) + '">Reset</button>' : '')
       + '</div>';
     if (ex && ex.note) html += '<div class="callout tone-' + esc(snap.derivedStatus) + '"><span class="label">Case note</span>' + esc(ex.note) + '</div>';
