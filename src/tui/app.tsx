@@ -266,6 +266,9 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     }
   });
   const compact = compactMode === 'auto' ? isCompactTerminal(termCols, termRows) : compactMode;
+  // Blank rows between a screen's header and its body, between steps, and
+  // before the notes/comments below them; compact terminals keep them dense.
+  const gap = compact ? 0 : 1;
 
   const [updateNoticeVersion, setUpdateNoticeVersion] = useState<string | null>(null);
 
@@ -1441,13 +1444,14 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
   }
 
   function renderRuns() {
-    const [start, end] = windowRange(runIdx, runsList.length, listPageSize);
+    const [start, end] = windowRange(runIdx, runsList.length, listPageSize - gap);
     const headingText = `Test Runs (newest first)${compact ? '' : ` - ${projectName}`}`;
     const listNode = (
       <Box flexDirection="column">
         <Text bold color={theme.heading}>
           {twoPane ? truncate(headingText, listWidth) : headingText}
         </Text>
+        <Box flexDirection="column" marginTop={gap}>
         {runsList.length === 0 ? (
           <Text color={theme.muted}>No runs yet. Press n to create a run from all cases, or run: casemanager run create</Text>
         ) : (
@@ -1509,6 +1513,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             );
           })
         )}
+        </Box>
       </Box>
     );
     const highlighted = runsList[runIdx];
@@ -1517,7 +1522,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
 
   function renderGlobalCases() {
     const width = listWidth;
-    const [start, end] = windowRange(globalCaseIdx, filteredGlobalCases.length, listPageSize);
+    const [start, end] = windowRange(globalCaseIdx, filteredGlobalCases.length, listPageSize - gap);
     const headingText = `Test Cases (${globalCases.length})${compact ? '' : ` - ${projectName}`}`;
     const listNode = (
       <Box flexDirection="column">
@@ -1525,6 +1530,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
           {twoPane ? truncate(headingText, listWidth) : headingText}
         </Text>
         {searchMode || searchText ? <Text color={theme.muted}>{searchMode ? `Filter: ${searchText}_ (enter/esc done)` : `Filter: ${searchText}`}</Text> : null}
+        <Box flexDirection="column" marginTop={gap}>
         {filteredGlobalCases.length === 0 ? (
           <Text color={theme.muted}>{globalCases.length === 0 ? 'No cases yet. Create one with: casemanager case create --file <case.json>' : 'No cases match the filter.'}</Text>
         ) : (
@@ -1538,6 +1544,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             );
           })
         )}
+        </Box>
       </Box>
     );
     return twoPaneLayout(listNode, renderCasePreview());
@@ -1568,8 +1575,9 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     // Precondition heading + items, plus the Steps heading when the block is shown.
     const preLines = preItems.length ? preItems.length + 2 : 0;
     const stepLines = (step: TestCase['steps'][number]): number => {
-      if (!wrapOn) return 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0);
+      if (!wrapOn) return gap + 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0);
       return (
+        gap +
         wrapText(step.action, Math.max(10, width - 4 - step.id.length)).length +
         (step.expected ? wrapText(step.expected, Math.max(10, width - 16)).length : 0) +
         (step.command ? wrapText(step.command, Math.max(10, width - 16)).length : 0)
@@ -1578,8 +1586,8 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     // Headings + preconditions + the trailing notes take the rest of the budget.
     const [start, end] =
       preview || wrapOn
-        ? fitRangeFromStart(c.steps.length, Math.max(1, stepLineBudget - 4 - preLines), (i) => stepLines(c.steps[i]!))
-        : windowRange(0, c.steps.length, listPageSize);
+        ? fitRangeFromStart(c.steps.length, Math.max(1, stepLineBudget - 4 - preLines - 2 * gap), (i) => stepLines(c.steps[i]!))
+        : windowRange(0, c.steps.length, Math.max(1, Math.floor((listPageSize - 3 * gap) / (1 + gap))));
     const field = (prefix: string, body: string, color: string | undefined, wrapWidth: number, nonWrapMax: number, key: string) => {
       if (!wrapOn) {
         return (
@@ -1607,18 +1615,28 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         {compact || preview ? null : (
           <Text color={theme.muted}>Project: {projectName} ({truncate(manager?.projectRoot ?? '', Math.max(12, width - 12))})</Text>
         )}
-        {preItems.length ? <Text bold color={theme.heading}>Preconditions:</Text> : null}
-        {preItems.map((p) => field(`  - ${p.id}: `, p.text, theme.foreground, width - 16, width - 16, `pre-${p.id}`))}
-        {preItems.length ? <Text bold color={theme.heading}>Steps:</Text> : null}
-        {c.steps.slice(start, end).map((step) => (
-          <Box key={step.id} flexDirection="column">
-            {field(`  ${step.id}: `, step.action, theme.foreground, width - 4 - step.id.length, width - 12, 'action')}
-            {step.expected ? field('      expected: ', step.expected, theme.muted, width - 16, width - 16, 'expected') : null}
-            {step.command ? field('      command: ', step.command, theme.command, width - 16, width - 16, 'command') : null}
+        {preItems.length ? (
+          <Box flexDirection="column" marginTop={gap}>
+            <Text bold color={theme.heading}>Preconditions:</Text>
+            {preItems.map((p) => field(`  - ${p.id}: `, p.text, theme.foreground, width - 16, width - 16, `pre-${p.id}`))}
           </Box>
-        ))}
-        {end < c.steps.length ? <Text color={theme.muted}>... and {c.steps.length - end} more step(s) in the case file</Text> : null}
-        {preview ? null : <Text color={theme.muted}>Read-only view. To execute this case, open a run from Test Runs.</Text>}
+        ) : null}
+        <Box flexDirection="column" marginTop={gap}>
+          {preItems.length ? <Text bold color={theme.heading}>Steps:</Text> : null}
+          {c.steps.slice(start, end).map((step, i) => (
+            <Box key={step.id} flexDirection="column" marginTop={i > 0 ? gap : 0}>
+              {field(`  ${step.id}: `, step.action, theme.foreground, width - 4 - step.id.length, width - 12, 'action')}
+              {step.expected ? field('      expected: ', step.expected, theme.muted, width - 16, width - 16, 'expected') : null}
+              {step.command ? field('      command: ', step.command, theme.command, width - 16, width - 16, 'command') : null}
+            </Box>
+          ))}
+          {end < c.steps.length ? <Text color={theme.muted}>... and {c.steps.length - end} more step(s) in the case file</Text> : null}
+        </Box>
+        {preview ? null : (
+          <Box marginTop={gap}>
+            <Text color={theme.muted}>Read-only view. To execute this case, open a run from Test Runs.</Text>
+          </Box>
+        )}
       </Box>
     );
   }
@@ -1626,7 +1644,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
   function renderRunCases() {
     if (!run) return <Text color={theme.foreground}>Loading run...</Text>;
     const width = listWidth;
-    const [start, end] = windowRange(caseIdx, filteredCases.length, listPageSize);
+    const [start, end] = windowRange(caseIdx, filteredCases.length, listPageSize - gap * (run.preconditions?.length ? 2 : 1));
     const summary = summarizeRun(run);
     const c = summary.counts;
     const countsText = ` - ${c.passed} passed, ${c.failed} failed, ${c.blocked} blocked, ${c.skipped} skipped, ${c.pending} pending (of ${summary.totalCases})`;
@@ -1655,7 +1673,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         )}
         {searchMode || searchText ? <Text color={theme.muted}>{searchMode ? `Filter: ${searchText}_ (enter/esc done)` : `Filter: ${searchText}`}</Text> : null}
         {run.preconditions?.length ? (
-          <Box flexDirection="column">
+          <Box flexDirection="column" marginTop={gap}>
             <Text bold color={theme.heading}>Run setup preconditions:</Text>
             {run.preconditions.map((p, i) => {
               const check = run.preconditionChecks?.[p.id];
@@ -1667,6 +1685,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             })}
           </Box>
         ) : null}
+        <Box flexDirection="column" marginTop={gap}>
         {run.preconditions?.length ? <Text bold color={theme.heading}>Cases:</Text> : null}
         {filteredCases.length === 0 ? (
           <Text color={theme.muted}>No cases match.</Text>
@@ -1685,6 +1704,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             );
           })
         )}
+        </Box>
       </Box>
     );
     return twoPaneLayout(listNode, renderRunCasePreview());
@@ -1746,34 +1766,57 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     // The precondition block above the steps spends from the same budget.
     const casePreItems = currentCase.preconditions ?? [];
     // Precondition heading + items, plus the Steps heading when the block is shown.
-    const casePreLines = casePreItems.length ? casePreItems.length + 2 : 0;
-    // Comments on this case (newest three threads), each followed by its replies; they spend from the same budget.
+    // A shown block also costs its gap row above the steps.
+    const casePreLines = casePreItems.length ? casePreItems.length + 2 + gap : 0;
+    // Comments on this case, newest thread first (three at most per place), each followed by its replies:
+    // a step's threads sit under that step, the rest under the steps. They spend from the same budget.
+    type CommentLine = { key: string; text: string; color: string | undefined; bold?: boolean; inverse?: boolean };
     const allComments = run?.comments ?? [];
-    const commentLines: { key: string; text: string; color: string | undefined; bold?: boolean; inverse?: boolean }[] = [];
     const spinner = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10]!;
-    for (const cm of allComments.filter((x) => !x.replyTo && x.caseId === currentCase.caseId).slice(-3)) {
-      const replies = allComments.filter((x) => x.replyTo === cm.id);
-      const waiting = !cm.resolved && replies.length === 0;
-      commentLines.push({
-        key: cm.id,
-        text: `${cm.resolved ? '[done]' : waiting ? spinner : '[open]'} ${cm.kind} ${cm.id}${cm.stepId ? ` [${cm.stepId}]` : ''} ${cm.author || '-'}: ${cm.text}`,
-        color: cm.resolved ? theme.muted : theme.warning,
-      });
-      for (const r of replies) {
-        // A fresh reply blinks (1.5s), holds green (1s), then settles to the normal colour (1s).
-        const age = Date.now() - (arrivedAt.current.get(r.id) ?? 0);
-        const blinkOn = age < 1500 && Math.floor(age / 250) % 2 === 0;
-        commentLines.push({
-          key: r.id,
-          text: `    -> ${r.id} ${r.author || '-'}: ${r.text}`,
-          color: age < 2500 ? theme.status.passed : theme.foreground,
-          bold: age < 2500,
-          inverse: blinkOn,
+    const threadLines = (threads: typeof allComments, indent: string): CommentLine[] => {
+      const lines: CommentLine[] = [];
+      for (const cm of threads) {
+        const replies = allComments.filter((x) => x.replyTo === cm.id);
+        const waiting = !cm.resolved && replies.length === 0;
+        lines.push({
+          key: cm.id,
+          text: `${indent}${cm.resolved ? '[done]' : waiting ? spinner : '[open]'} ${cm.kind} ${cm.id} ${cm.author || '-'}: ${cm.text}`,
+          color: cm.resolved ? theme.muted : theme.warning,
         });
+        for (const r of replies) {
+          // A fresh reply blinks (1.5s), holds green (1s), then settles to the normal colour (1s).
+          const age = Date.now() - (arrivedAt.current.get(r.id) ?? 0);
+          const blinkOn = age < 1500 && Math.floor(age / 250) % 2 === 0;
+          lines.push({
+            key: r.id,
+            text: `${indent}    -> ${r.id} ${r.author || '-'}: ${r.text}`,
+            color: age < 2500 ? theme.status.passed : theme.foreground,
+            bold: age < 2500,
+            inverse: blinkOn,
+          });
+        }
       }
+      return lines;
+    };
+    // Stored oldest first, so reversing gives newest first.
+    const caseThreads = allComments.filter((x) => !x.replyTo && x.caseId === currentCase.caseId).reverse();
+    const stepIds = new Set(currentCase.steps.map((s) => s.id));
+    const stepCommentLines = new Map<string, CommentLine[]>();
+    for (const step of currentCase.steps) {
+      const lines = threadLines(caseThreads.filter((x) => x.stepId === step.id).slice(0, 3), '      ');
+      if (lines.length) stepCommentLines.set(step.id, lines);
     }
-    const [start, end] = fitStepRange(currentCase.steps.length, stepIdx, Math.max(1, stepLineBudget - 4 - casePreLines - commentLines.length), (i) =>
-      stepLines(currentCase.steps[i]!),
+    const commentLines = threadLines(caseThreads.filter((x) => !x.stepId || !stepIds.has(x.stepId)).slice(0, 3), '');
+    // Gap rows: header to body, and above the case note/comments; each step
+    // pays for the gap above it and, with comments, the one above them.
+    const [start, end] = fitStepRange(currentCase.steps.length, stepIdx, Math.max(1, stepLineBudget - 4 - casePreLines - commentLines.length - 2 * gap), (i) => {
+      const talk = stepCommentLines.get(currentCase.steps[i]!.id)?.length ?? 0;
+      return stepLines(currentCase.steps[i]!) + talk + gap + (talk ? gap : 0);
+    });
+    const renderCommentLine = (l: CommentLine) => (
+      <Text key={l.key} color={l.color} bold={l.bold} inverse={l.inverse}>
+        {truncate(l.text, width)}
+      </Text>
     );
     const field = (prefix: string, body: string, color: string | undefined, key: string) => {
       if (!wrapOn) {
@@ -1814,7 +1857,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
           <Text color={theme.muted}>Project: {projectName} ({truncate(manager?.projectRoot ?? '', Math.max(12, width - 12))})</Text>
         ) : null}
         {casePreItems.length ? (
-          <Box flexDirection="column">
+          <Box flexDirection="column" marginTop={gap}>
             <Text bold color={theme.heading}>Preconditions:</Text>
             {casePreItems.map((p, i) => {
               const check = execution?.preconditions?.[p.id];
@@ -1826,6 +1869,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             })}
           </Box>
         ) : null}
+        <Box flexDirection="column" marginTop={gap}>
         {casePreItems.length ? <Text bold color={theme.heading}>Steps:</Text> : null}
         {currentCase.steps.slice(start, end).map((step, i) => {
           const idx = start + i;
@@ -1835,7 +1879,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
           const actionPrefix = `${step.id}: `;
           const actionLines = wrapOn ? wrapText(step.action, Math.max(10, width - 18)) : [truncate(step.action, Math.max(10, width - 18))];
           return (
-            <Box key={step.id} flexDirection="column">
+            <Box key={step.id} flexDirection="column" marginTop={i > 0 ? gap : 0}>
               <Text bold={selected} color={selected ? theme.selection : theme.foreground}>
                 {selected ? '> ' : '  '}
                 <StatusTag status={status} theme={theme} /> {actionPrefix}
@@ -1857,6 +1901,11 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
                   last run: exit={stepExec.commandRun.exitCode ?? 'null'} {stepExec.commandRun.durationMs}ms{stepExec.commandRun.timedOut ? ' TIMED OUT' : ''}
                 </Text>
               ) : null}
+              {stepCommentLines.has(step.id) ? (
+                <Box flexDirection="column" marginTop={gap}>
+                  {stepCommentLines.get(step.id)!.map(renderCommentLine)}
+                </Box>
+              ) : null}
             </Box>
           );
         })}
@@ -1865,6 +1914,9 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             ... steps {start + 1}-{end} of {currentCase.steps.length} shown
           </Text>
         ) : null}
+        </Box>
+        {execution?.note || commentLines.length ? (
+        <Box flexDirection="column" marginTop={gap}>
         {execution?.note ? (
           wrapOn ? (
             wrapText(execution.note, Math.max(10, width - 12)).map((line, i) => (
@@ -1877,11 +1929,9 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             <Text color={theme.foreground}>Case note: {truncate(execution.note, width - 12)}</Text>
           )
         ) : null}
-        {commentLines.map((l) => (
-          <Text key={l.key} color={l.color} bold={l.bold} inverse={l.inverse}>
-            {truncate(l.text, width)}
-          </Text>
-        ))}
+        {commentLines.map(renderCommentLine)}
+        </Box>
+        ) : null}
       </Box>
     );
   }

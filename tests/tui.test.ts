@@ -168,6 +168,14 @@ test('TUI over fake streams: browse runs/cases, open detail, run a command step,
     // A reply added from outside (agent/CLI) shows under its comment.
     manager.addRunComment(readRun().id, { text: 'agent answer', replyTo: readRun().comments!.find((cm) => cm.text === 'step note')!.id, author: 'agent' });
     await waitUntil(() => stripAnsi(captured).includes('-> c3 agent: agent answer') || stripAnsi(captured).includes('agent answer'), 'reply shown in the detail screen');
+    // Step threads sit under their step, newest first; case-level threads come after the steps.
+    manager.addRunComment(readRun().id, { text: 'later note', caseId: c.id, stepId: 's2', author: 'agent' });
+    await waitUntil(() => stripAnsi(captured.slice(-4000)).includes('later note'), 'second step comment shown');
+    const frame = stripAnsi(captured).slice(stripAnsi(captured).lastIndexOf('Suite:'));
+    const at = (text: string) => frame.indexOf(text);
+    assert.ok(at(' s2: ') >= 0 && at(' s2: ') < at('later note'), 'step comments render under their step');
+    assert.ok(at('later note') < at('step note'), 'newest step thread first');
+    assert.ok(at('step note') < at('looks ok'), 'case-level thread after the steps');
 
     await sendAndWait('P', 'Mark the whole case as passed?', 'mark-case confirm');
     stdin.write('y');
