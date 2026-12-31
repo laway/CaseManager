@@ -190,11 +190,22 @@ ol.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;g
 .step-num{width:24px;height:24px;border-radius:50%;background:var(--surface-2);color:var(--text-2);font-size:12px;font-weight:600;display:grid;place-items:center}
 .step-action{font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere;padding-top:1px}
 .step-expected{color:var(--text-2);margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+/* ---------- inline markup ---------- */
+.mk{border-radius:3px;padding:0 2px;color:var(--mk-fg);background:var(--mk-bg)}
+.mk-default{--mk-bg:light-dark(#fff3b0,#5c4d00);--mk-fg:light-dark(#1a1d23,#fff7cc)}
+.mk-yellow{--mk-bg:light-dark(#fde68a,#6b5a00);--mk-fg:light-dark(#1a1d23,#fde68a)}
+.mk-red{--mk-bg:light-dark(#ffc1bc,#7a2622);--mk-fg:light-dark(#3b0a08,#ffd9d6)}
+.mk-green{--mk-bg:light-dark(#b7e4a8,#265c22);--mk-fg:light-dark(#0b2b08,#d8f5cf)}
+.mk-blue{--mk-bg:light-dark(#b6d4ff,#1f4178);--mk-fg:light-dark(#08214a,#d6e6ff)}
+.mk-cyan{--mk-bg:light-dark(#a8e8e8,#14595c);--mk-fg:light-dark(#052b2c,#d3f5f5)}
+.mk-magenta{--mk-bg:light-dark(#f2c0f5,#6b2a72);--mk-fg:light-dark(#3d0b42,#f8daf9)}
+.mk-code{font-family:var(--mono);font-size:.92em;background:var(--surface-2);border:1px solid var(--border);padding:0 4px;border-radius:4px}
+.mk-link{color:var(--accent);text-decoration:underline}
 .label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--text-3);margin-right:6px}
 .step-extra{grid-column:2 / -1}
 .step-body > .pill{align-self:start}
 .step-time{font-size:12.5px;color:var(--text-3);margin-top:8px}
-.foot-mark,.foot-note{display:contents}
+.foot-mark,.foot-note,.foot-talk{display:contents}
 .note{margin-top:10px;padding:8px 12px;border-radius:var(--radius);background:color-mix(in srgb,var(--tone) 9%,transparent);font-size:13.5px;white-space:pre-wrap;overflow-wrap:anywhere}
 .cmd{display:flex;align-items:center;gap:8px;margin-top:10px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);padding:5px 5px 5px 12px}
 .cmd code{flex:1;min-width:0;font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -297,9 +308,9 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
   .actionbar{flex-wrap:nowrap;gap:6px}
   .actionbar .btn{flex:1 1 0;min-width:0;padding:6px 4px}
   .actionbar .tone-ico{display:none}
-  /* Step footer: the note with Comment/Ask on one row, the marks under it. */
+  /* Step footer: the note, the marks and Comment/Ask, each on its own row. */
   .step-foot{flex-direction:column;align-items:stretch;padding:8px 10px}
-  .foot-mark,.foot-note{display:flex;align-items:center;gap:6px}
+  .foot-mark,.foot-note,.foot-talk{display:flex;align-items:center;gap:6px}
   .foot-mark .seg{flex:1}
   .foot-mark .seg button{flex:1}
   .col-progress{display:none}
@@ -382,6 +393,95 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
     });
+  }
+  var MARK_COLORS = { yellow: 1, red: 1, green: 1, blue: 1, cyan: 1, magenta: 1 };
+  var MARK_TICK = String.fromCharCode(96);
+  function markupUrlOk(url) {
+    var rest = url.indexOf('https://') === 0 ? url.slice(8) : url.indexOf('http://') === 0 ? url.slice(7) : url.indexOf('mailto:') === 0 ? url.slice(7) : '';
+    if (!rest) return false;
+    for (var i = 0; i < url.length; i++) {
+      var c = url.charCodeAt(i);
+      if (c <= 32 || c === 34 || c === 39 || c === 41 || c === 60 || c === 62) return false;
+    }
+    return true;
+  }
+  function markupSpans(text) {
+    var s = String(text == null ? '' : text);
+    var spans = [];
+    var plain = '';
+    function push(sp) {
+      if (!sp.text) return;
+      var last = spans[spans.length - 1];
+      if (last && last.bold === sp.bold && last.italic === sp.italic && last.code === sp.code && last.mark === sp.mark && last.url === sp.url) last.text += sp.text;
+      else spans.push(sp);
+    }
+    function flushPlain() { if (plain) { push({ text: plain }); plain = ''; } }
+    var i = 0;
+    while (i < s.length) {
+      var ch = s.charAt(i);
+      if (ch === '*' && s.charAt(i + 1) === '*') {
+        var end = s.indexOf('**', i + 2);
+        if (end > i + 2) { flushPlain(); push({ text: s.slice(i + 2, end), bold: true }); i = end + 2; continue; }
+        plain += '**'; i += 2; continue;
+      }
+      if (ch === '*') {
+        var endIt = s.indexOf('*', i + 1);
+        if (endIt > i + 1) { flushPlain(); push({ text: s.slice(i + 1, endIt), italic: true }); i = endIt + 1; continue; }
+        plain += '*'; i += 1; continue;
+      }
+      if (ch === MARK_TICK) {
+        var endCode = s.indexOf(MARK_TICK, i + 1);
+        if (endCode > i + 1) { flushPlain(); push({ text: s.slice(i + 1, endCode), code: true }); i = endCode + 1; continue; }
+        plain += MARK_TICK; i += 1; continue;
+      }
+      if (ch === '=' && s.charAt(i + 1) === '=') {
+        var endMark = s.indexOf('==', i + 2);
+        if (endMark > i + 2) {
+          var inner = s.slice(i + 2, endMark);
+          var colon = inner.indexOf(':');
+          if (colon >= 0) {
+            var name = inner.slice(0, colon);
+            var rest = inner.slice(colon + 1);
+            if (MARK_COLORS[name] && rest) { flushPlain(); push({ text: rest, mark: name }); }
+            else plain += s.slice(i, endMark + 2);
+          } else {
+            flushPlain(); push({ text: inner, mark: 'default' });
+          }
+          i = endMark + 2; continue;
+        }
+        plain += '=='; i += 2; continue;
+      }
+      if (ch === '[') {
+        var closeLabel = s.indexOf(']', i + 1);
+        if (closeLabel > i + 1 && s.charAt(closeLabel + 1) === '(') {
+          var closeUrl = s.indexOf(')', closeLabel + 2);
+          var label = s.slice(i + 1, closeLabel);
+          var url = closeUrl > closeLabel + 2 ? s.slice(closeLabel + 2, closeUrl) : '';
+          var nl = String.fromCharCode(10);
+          if (label.indexOf(nl) < 0 && url.indexOf(nl) < 0 && markupUrlOk(url)) {
+            flushPlain(); push({ text: label, url: url }); i = closeUrl + 1; continue;
+          }
+        }
+        plain += '['; i += 1; continue;
+      }
+      plain += ch; i += 1;
+    }
+    flushPlain();
+    return spans;
+  }
+  function markupHtml(text) {
+    return markupSpans(text).map(function (sp) {
+      var html = esc(sp.text);
+      if (sp.url) html = '<a class="mk-link" href="' + esc(sp.url) + '" target="_blank" rel="noopener noreferrer">' + html + '</a>';
+      if (sp.code) html = '<code class="mk-code">' + html + '</code>';
+      if (sp.italic) html = '<em>' + html + '</em>';
+      if (sp.bold) html = '<strong>' + html + '</strong>';
+      if (sp.mark) html = '<mark class="mk mk-' + sp.mark + '">' + html + '</mark>';
+      return html;
+    }).join('');
+  }
+  function markupPlain(text) {
+    return markupSpans(text).map(function (sp) { return sp.text; }).join('');
   }
   function showError(msg) {
     $('errorText').textContent = msg;
@@ -638,7 +738,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
       var pre = s.preconditions || [];
       var done = pre.filter(function (p) { return ex && ex.preconditions && ex.preconditions[p.id]; }).length;
       html += '<a class="item tone-' + esc(s.derivedStatus) + '" href="' + runHref(run.id, s.caseId) + '"' + (cur === s.caseId ? ' aria-current="page"' : '') + '>'
-        + '<span class="dot" aria-hidden="true"></span><span class="item-body"><span class="item-title">' + esc(s.titleSnapshot) + '</span>'
+        + '<span class="dot" aria-hidden="true"></span><span class="item-body"><span class="item-title">' + markupHtml(s.titleSnapshot) + '</span>'
         + '<span class="item-meta"><span class="mono">' + esc(s.caseId) + '</span> ' + esc(s.suite) + (pre.length ? ', setup ' + done + '/' + pre.length : '') + '</span></span>'
         + '<span class="item-status">' + esc(STATUS[s.derivedStatus] || s.derivedStatus) + '</span></a>';
     });
@@ -668,7 +768,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
   function checkItem(action, p, check) {
     var meta = p.id + (check && check.checkedBy ? ', checked by ' + check.checkedBy : '');
     return '<button type="button" class="check" role="checkbox" aria-checked="' + (check ? 'true' : 'false') + '" data-action="' + action + '" data-id="' + esc(p.id) + '">'
-      + '<span class="box">' + ICON.check + '</span><span class="check-text">' + esc(p.text) + '<span class="check-meta">' + esc(meta) + '</span></span></button>';
+      + '<span class="box">' + ICON.check + '</span><span class="check-text">' + markupHtml(p.text) + '<span class="check-meta">' + esc(meta) + '</span></span></button>';
   }
 
   function overviewHtml() {
@@ -699,8 +799,8 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
 
   function stepBody(step, index, right, extra) {
     return '<div class="step-body"><span class="step-num" aria-hidden="true">' + (index + 1) + '</span><div>'
-      + '<div class="step-action"><span class="sr-only">Step ' + esc(step.id) + ': </span>' + esc(step.action) + '</div>'
-      + (step.expected ? '<div class="step-expected"><span class="label">Expected</span>' + esc(step.expected) + '</div>' : '')
+      + '<div class="step-action"><span class="sr-only">Step ' + esc(step.id) + ': </span>' + markupHtml(step.action) + '</div>'
+      + (step.expected ? '<div class="step-expected"><span class="label">Expected</span>' + markupHtml(step.expected) + '</div>' : '')
       + '</div>' + (right || '<span></span>')
       + (extra ? '<div class="step-extra">' + extra + '</div>' : '') + '</div>';
   }
@@ -720,7 +820,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
           + '<button type="button" class="btn btn-ghost btn-sm" data-action="cmd-output" data-id="' + esc(step.id) + '">View output</button></div>';
       }
     }
-    if (se && se.note) extra += '<div class="note">' + esc(se.note) + '</div>';
+    if (se && se.note) extra += '<div class="note">' + markupHtml(se.note) + '</div>';
     if (se && se.timing) extra += '<div class="step-time">Time ' + esc(timingText(se.timing)) + '</div>';
     var seg = '<div class="seg" role="group" aria-label="Mark step ' + esc(step.id) + '">';
     ['passed', 'failed', 'blocked', 'skipped'].forEach(function (s) {
@@ -728,10 +828,11 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
     });
     seg += '</div>';
     var foot = '<div class="step-foot"><div class="foot-note"><input type="text" data-keep="note:' + esc(state.run.id + ':' + snap.caseId + ':' + step.id) + '" placeholder="Note (optional, saved with the mark)" aria-label="Note for step ' + esc(step.id) + '">'
-      + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="comment" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Comment</button>'
-      + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="question" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Ask</button>'
       + '</div><div class="foot-mark">' + seg
       + (st !== 'pending' ? '<button type="button" class="btn btn-ghost btn-sm" data-action="step-mark" data-id="' + esc(step.id) + '" data-status="pending">Reset</button>' : '')
+      + '</div><div class="foot-talk">'
+      + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="comment" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Comment</button>'
+      + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="question" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Ask</button>'
       + '</div></div>';
     var all = state.run.comments || [];
     var threads = all.filter(function (c) { return !c.replyTo && c.caseId === snap.caseId && c.stepId === step.id; }).reverse();
@@ -742,7 +843,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
   function caseHead(id, title, suite, tags, extraMeta) {
     var chips = '<span class="chip">' + esc(suite) + '</span>';
     tags.forEach(function (t) { chips += '<span class="chip">#' + esc(t) + '</span>'; });
-    return '<div class="detail-head"><div class="eyebrow">' + esc(id) + '</div><h2>' + esc(title) + '</h2><div class="meta">' + (extraMeta || '') + chips + '</div></div>';
+    return '<div class="detail-head"><div class="eyebrow">' + esc(id) + '</div><h2>' + markupHtml(title) + '</h2><div class="meta">' + (extraMeta || '') + chips + '</div></div>';
   }
 
   function caseDetailHtml(snap) {
@@ -758,7 +859,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
       + '<button type="button" class="btn" data-action="case-mark" data-id="' + esc(snap.caseId) + '" data-status="skipped">Skip<span class="hide-sm"> case</span></button>'
       + (snap.derivedStatus !== 'pending' ? '<button type="button" class="btn btn-ghost" data-action="case-reset" data-id="' + esc(snap.caseId) + '">Reset</button>' : '')
       + '</div>';
-    if (ex && ex.note) html += '<div class="callout tone-' + esc(snap.derivedStatus) + '"><span class="label">Case note</span>' + esc(ex.note) + '</div>';
+    if (ex && ex.note) html += '<div class="callout tone-' + esc(snap.derivedStatus) + '"><span class="label">Case note</span>' + markupHtml(ex.note) + '</div>';
     var pre = snap.preconditions || [];
     if (pre.length) {
       var done = pre.filter(function (p) { return ex && ex.preconditions && ex.preconditions[p.id]; }).length;
@@ -796,14 +897,14 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
     var html = '<article class="thread"><div class="thread-head">' + avatar(c.author) + '<span class="author">' + esc(c.author || 'Anonymous') + '</span>'
       + '<span class="kind kind-' + esc(c.kind) + '">' + esc(KIND[c.kind] || c.kind) + '</span>' + anchor
       + '<span class="sub" title="' + esc(c.createdAt) + '">' + esc(fmtDate(c.createdAt)) + '</span><span class="spacer"></span>' + status + '</div>'
-      + '<div class="thread-text">' + esc(c.text) + '</div>';
+      + '<div class="thread-text">' + markupHtml(c.text) + '</div>';
     if (replies.length) {
       html += '<div class="replies">';
       replies.forEach(function (r) {
         var age = state.fresh[r.id] ? Date.now() - state.fresh[r.id] : 99999;
         html += '<div class="reply' + (age < 5000 ? ' reply-new" style="animation-delay:-' + age + 'ms' : '') + '"><div class="thread-head">' + avatar(r.author)
           + '<span class="author">' + esc(r.author || 'Anonymous') + '</span><span class="sub" title="' + esc(r.createdAt) + '">' + esc(fmtDate(r.createdAt)) + '</span></div>'
-          + '<div class="thread-text">' + esc(r.text) + '</div></div>';
+          + '<div class="thread-text">' + markupHtml(r.text) + '</div></div>';
       });
       html += '</div>';
     }
@@ -845,7 +946,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
       html += '<div class="group-label"><span>' + esc(suite) + '</span><span>' + groups[suite].length + '</span></div>';
       groups[suite].forEach(function (c) {
         html += '<a class="item" href="#/cases/' + enc(c.id) + '"' + (cur === c.id ? ' aria-current="page"' : '') + '><span class="item-body">'
-          + '<span class="item-title">' + esc(c.title) + '</span><span class="item-meta"><span class="mono">' + esc(c.id) + '</span> '
+          + '<span class="item-title">' + markupHtml(c.title) + '</span><span class="item-meta"><span class="mono">' + esc(c.id) + '</span> '
           + c.steps.length + (c.steps.length === 1 ? ' step' : ' steps') + (c.tags.length ? ', #' + esc(c.tags.join(' #')) : '') + '</span></span></a>';
       });
     });
@@ -858,7 +959,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
     var pre = c.preconditions || [];
     if (pre.length) {
       html += '<section class="section"><h3>Preconditions</h3><ul class="plain">';
-      pre.forEach(function (p) { html += '<li>' + esc(p.text) + ' <span class="sub mono">' + esc(p.id) + '</span></li>'; });
+      pre.forEach(function (p) { html += '<li>' + markupHtml(p.text) + ' <span class="sub mono">' + esc(p.id) + '</span></li>'; });
       html += '</ul></section>';
     }
     html += '<section class="section"><h3>Steps <span class="count">' + c.steps.length + '</span></h3><ol class="steps">';

@@ -7,6 +7,7 @@ import { CaseManager, deriveCaseStatus, diffCases, diffRun, diffRunsList, format
 import { listKnownProjects, rememberProject, resolveProjectPath, type KnownProject } from '../core/projects.js';
 import { jsonDirSignature } from '../core/store.js';
 import { checkForUpdate } from '../core/update.js';
+import { markupPlainText, parseMarkup, truncateMarkup, wrapMarkup, type MarkupSpan } from '../core/markup.js';
 import type { CaseExecution, CommandRun, ExecutionTiming, RunCaseSnapshot, RunStatus, Status, TerminalStatus, TestCase, TestRun, TuiThemeName } from '../core/types.js';
 import {
   RUN_STATUS_SHAPES,
@@ -16,6 +17,7 @@ import {
   fitRangeFromStart,
   fitStepRange,
   isCompactTerminal,
+  markStyle,
   nextTheme,
   resolveThemeName,
   wrapText,
@@ -1354,12 +1356,70 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     );
   }
 
+  function renderMarkupInline(spans: MarkupSpan[], base: { color?: string; bold?: boolean } = {}): React.ReactNode {
+    return spans.map((sp, i) => {
+      const mark = sp.mark ? markStyle(theme, sp.mark) : null;
+      let color = base.color;
+      if (mark) color = mark.foreground;
+      else if (sp.code) color = theme.command;
+      else if (sp.url) color = theme.heading;
+      const text = sp.url ? `\x1b]8;;${sp.url}\x07${sp.text}\x1b]8;;\x07` : sp.text;
+      return (
+        <Text
+          key={i}
+          color={color}
+          backgroundColor={mark?.background}
+          bold={!!(base.bold || sp.bold)}
+          italic={sp.italic}
+          underline={!!sp.url}
+        >
+          {text}
+        </Text>
+      );
+    });
+  }
+
+  function renderField(
+    prefix: string,
+    body: string,
+    color: string | undefined,
+    wrapWidth: number,
+    nonWrapMax: number,
+    key: string,
+    markup = true,
+  ): React.ReactNode {
+    if (!wrapOn) {
+      return (
+        <Text key={key} color={color}>
+          {prefix}
+          {markup ? renderMarkupInline(truncateMarkup(body, Math.max(10, nonWrapMax))) : truncate(body, Math.max(10, nonWrapMax))}
+        </Text>
+      );
+    }
+    const indent = ' '.repeat(prefix.length);
+    if (!markup) {
+      return wrapText(body, Math.max(10, wrapWidth)).map((line, i) => (
+        <Text key={`${key}-${i}`} color={color}>
+          {i === 0 ? prefix : indent}
+          {line}
+        </Text>
+      ));
+    }
+    return wrapMarkup(body, Math.max(10, wrapWidth)).map((spans, i) => (
+      <Text key={`${key}-${i}`} color={color}>
+        {i === 0 ? prefix : indent}
+        {renderMarkupInline(spans)}
+      </Text>
+    ));
+  }
+
   /** One precondition line (AL-14): [x]/[ ] shape plus id and text carry the state, colour only reinforces. */
   function renderPreconditionLine(checked: boolean, id: string, text: string, selected: boolean, suffix = '', width = lineWidth): React.ReactNode {
     return (
       <Text bold={selected} color={selected ? theme.selection : checked ? theme.status.passed : theme.foreground}>
         {selected ? '> ' : '  '}
-        {checked ? '[x]' : '[ ]'} {id} {truncate(text, Math.max(10, width - 14 - suffix.length))}
+        {checked ? '[x]' : '[ ]'} {id}{' '}
+        {renderMarkupInline(truncateMarkup(text, Math.max(10, width - 14 - suffix.length)))}
         {suffix}
       </Text>
     );
@@ -1418,8 +1478,9 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         ? 'none'
         : 'unavailable'
       : firstPending
-        ? `${firstPending.caseId} - ${firstPending.titleSnapshot}`
+        ? `${firstPending.caseId} - ${markupPlainText(firstPending.titleSnapshot)}`
         : 'none';
+    const pendingPrefix = firstPending ? `${firstPending.caseId} - ` : '';
     const fraction = formatStepProgress(summary.terminalSteps, summary.totalSteps, 0);
     const barCells = Math.max(4, Math.min(20, w - 'Steps: '.length - fraction.length - 1));
     return (
@@ -1438,7 +1499,14 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         <Text color={theme.muted}>Base commit:</Text>
         <Text color={theme.foreground}>{truncate(fullRun ? (fullRun.baseCommit ?? 'none recorded') : 'unavailable', w)}</Text>
         <Text color={theme.muted}>First pending:</Text>
-        <Text color={theme.foreground}>{truncate(firstPendingText, w)}</Text>
+        {firstPending ? (
+          <Text color={theme.foreground}>
+            {pendingPrefix}
+            {renderMarkupInline(truncateMarkup(firstPending.titleSnapshot, Math.max(3, w - pendingPrefix.length)), { color: theme.foreground })}
+          </Text>
+        ) : (
+          <Text color={theme.foreground}>{truncate(firstPendingText, w)}</Text>
+        )}
       </Box>
     );
   }
@@ -1536,10 +1604,23 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         ) : (
           filteredGlobalCases.slice(start, end).map((c, i) => {
             const idx = start + i;
+            const before = `${c.id} [${c.suite}]${c.tags.length ? ` (${c.tags.join(', ')})` : ''} `;
+            const after = ` - ${c.steps.length} step(s)`;
+            const budget = Math.max(10, width - 4);
+            const titleBudget = budget - before.length - after.length;
+            const activeColor = idx === globalCaseIdx ? theme.selection : theme.foreground;
             return (
-              <Text key={c.id} bold={idx === globalCaseIdx} color={idx === globalCaseIdx ? theme.selection : theme.foreground}>
+              <Text key={c.id} bold={idx === globalCaseIdx} color={activeColor}>
                 {idx === globalCaseIdx ? '> ' : '  '}
-                {truncate(`${c.id} [${c.suite}]${c.tags.length ? ` (${c.tags.join(', ')})` : ''} ${c.title} - ${c.steps.length} step(s)`, width - 4)}
+                {titleBudget >= 4 ? (
+                  <>
+                    {before}
+                    {renderMarkupInline(truncateMarkup(c.title, titleBudget), { color: activeColor, bold: idx === globalCaseIdx })}
+                    {after}
+                  </>
+                ) : (
+                  truncate(`${before}${markupPlainText(c.title)}${after}`, budget)
+                )}
               </Text>
             );
           })
@@ -1578,8 +1659,8 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
       if (!wrapOn) return gap + 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0);
       return (
         gap +
-        wrapText(step.action, Math.max(10, width - 4 - step.id.length)).length +
-        (step.expected ? wrapText(step.expected, Math.max(10, width - 16)).length : 0) +
+        wrapMarkup(step.action, Math.max(10, width - 4 - step.id.length)).length +
+        (step.expected ? wrapMarkup(step.expected, Math.max(10, width - 16)).length : 0) +
         (step.command ? wrapText(step.command, Math.max(10, width - 16)).length : 0)
       );
     };
@@ -1588,26 +1669,17 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
       preview || wrapOn
         ? fitRangeFromStart(c.steps.length, Math.max(1, stepLineBudget - 4 - preLines - 2 * gap), (i) => stepLines(c.steps[i]!))
         : windowRange(0, c.steps.length, Math.max(1, Math.floor((listPageSize - 3 * gap) / (1 + gap))));
-    const field = (prefix: string, body: string, color: string | undefined, wrapWidth: number, nonWrapMax: number, key: string) => {
-      if (!wrapOn) {
-        return (
-          <Text key={key} color={color}>
-            {prefix}
-            {truncate(body, Math.max(10, nonWrapMax))}
-          </Text>
-        );
-      }
-      const indent = ' '.repeat(prefix.length);
-      return wrapText(body, Math.max(10, wrapWidth)).map((line, i) => (
-        <Text key={`${key}-${i}`} color={color}>
-          {i === 0 ? prefix : indent}
-          {line}
-        </Text>
-      ));
-    };
+    const field = (prefix: string, body: string, color: string | undefined, wrapWidth: number, nonWrapMax: number, key: string, markup = true) =>
+      renderField(prefix, body, color, wrapWidth, nonWrapMax, key, markup);
+    const headingPrefix = `${c.id} - `;
+    const headingTitleBudget = Math.max(4, width - 4 - headingPrefix.length);
+    const headingTitle = truncateMarkup(c.title, headingTitleBudget);
     return (
       <Box flexDirection="column">
-        <Text bold color={theme.heading}>{truncate(`${c.id} - ${c.title}`, width - 4)}</Text>
+        <Text bold color={theme.heading}>
+          {headingPrefix}
+          {renderMarkupInline(headingTitle, { color: theme.heading, bold: true })}
+        </Text>
         <Text color={theme.muted}>
           Suite: {c.suite}
           {c.tags.length ? `  Tags: ${c.tags.join(', ')}` : ''}
@@ -1627,7 +1699,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             <Box key={step.id} flexDirection="column" marginTop={i > 0 ? gap : 0}>
               {field(`  ${step.id}: `, step.action, theme.foreground, width - 4 - step.id.length, width - 12, 'action')}
               {step.expected ? field('      expected: ', step.expected, theme.muted, width - 16, width - 16, 'expected') : null}
-              {step.command ? field('      command: ', step.command, theme.command, width - 16, width - 16, 'command') : null}
+              {step.command ? field('      command: ', step.command, theme.command, width - 16, width - 16, 'command', false) : null}
             </Box>
           ))}
           {end < c.steps.length ? <Text color={theme.muted}>... and {c.steps.length - end} more step(s) in the case file</Text> : null}
@@ -1695,11 +1767,24 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
             const derived = deriveCaseStatus(snap.steps, run.executions[snap.caseId]);
             const selected = idx === caseIdx && runPreIdx === null;
             const caseTime = timingSummary(run.executions[snap.caseId]?.timing);
-            const caseLabel = `${snap.caseId} - ${snap.titleSnapshot}${caseTime ? ` - time ${caseTime}` : ''}`;
+            const caseBefore = `${snap.caseId} - `;
+            const caseAfter = caseTime ? ` - time ${caseTime}` : '';
+            const budget = Math.max(10, width - 12);
+            const titleBudget = budget - caseBefore.length - caseAfter.length;
+            const activeColor = selected ? theme.selection : theme.foreground;
             return (
-              <Text key={snap.caseId} bold={selected} color={selected ? theme.selection : theme.foreground}>
+              <Text key={snap.caseId} bold={selected} color={activeColor}>
                 {selected ? '> ' : '  '}
-                <StatusTag status={derived} theme={theme} /> {truncate(caseLabel, width - 12)}
+                <StatusTag status={derived} theme={theme} />{' '}
+                {titleBudget >= 4 ? (
+                  <>
+                    {caseBefore}
+                    {renderMarkupInline(truncateMarkup(snap.titleSnapshot, titleBudget), { color: activeColor, bold: selected })}
+                    {caseAfter}
+                  </>
+                ) : (
+                  truncate(`${caseBefore}${markupPlainText(snap.titleSnapshot)}${caseAfter}`, budget)
+                )}
               </Text>
             );
           })
@@ -1753,10 +1838,10 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         return 1 + (step.expected ? 1 : 0) + (step.command ? 1 : 0) + (stepExec?.note ? 1 : 0) + (stepExec?.timing ? 1 : 0) + (stepExec?.commandRun ? 1 : 0);
       }
       return (
-        wrapText(step.action, Math.max(10, width - 18)).length +
-        (step.expected ? wrapText(step.expected, Math.max(10, width - 18)).length : 0) +
+        wrapMarkup(step.action, Math.max(10, width - 18)).length +
+        (step.expected ? wrapMarkup(step.expected, Math.max(10, width - 18)).length : 0) +
         (step.command ? wrapText(step.command, Math.max(10, width - 18)).length : 0) +
-        (stepExec?.note ? wrapText(stepExec.note, Math.max(10, width - 18)).length : 0) +
+        (stepExec?.note ? wrapMarkup(stepExec.note, Math.max(10, width - 18)).length : 0) +
         (stepExec?.timing ? 1 : 0) +
         (stepExec?.commandRun ? 1 : 0)
       );
@@ -1770,7 +1855,7 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     const casePreLines = casePreItems.length ? casePreItems.length + 2 + gap : 0;
     // Comments on this case, newest thread first (three at most per place), each followed by its replies:
     // a step's threads sit under that step, the rest under the steps. They spend from the same budget.
-    type CommentLine = { key: string; text: string; color: string | undefined; bold?: boolean; inverse?: boolean };
+    type CommentLine = { key: string; prefix: string; body: string; color: string | undefined; bold?: boolean; inverse?: boolean };
     const allComments = run?.comments ?? [];
     const spinner = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10]!;
     const threadLines = (threads: typeof allComments, indent: string): CommentLine[] => {
@@ -1780,7 +1865,8 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         const waiting = !cm.resolved && replies.length === 0;
         lines.push({
           key: cm.id,
-          text: `${indent}${cm.resolved ? '[done]' : waiting ? spinner : '[open]'} ${cm.kind} ${cm.id} ${cm.author || '-'}: ${cm.text}`,
+          prefix: `${indent}${cm.resolved ? '[done]' : waiting ? spinner : '[open]'} ${cm.kind} ${cm.id} ${cm.author || '-'}: `,
+          body: cm.text,
           color: cm.resolved ? theme.muted : theme.warning,
         });
         for (const r of replies) {
@@ -1789,7 +1875,8 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
           const blinkOn = age < 1500 && Math.floor(age / 250) % 2 === 0;
           lines.push({
             key: r.id,
-            text: `${indent}    -> ${r.id} ${r.author || '-'}: ${r.text}`,
+            prefix: `${indent}    -> ${r.id} ${r.author || '-'}: `,
+            body: r.text,
             color: age < 2500 ? theme.status.passed : theme.foreground,
             bold: age < 2500,
             inverse: blinkOn,
@@ -1815,38 +1902,24 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
     });
     const renderCommentLine = (l: CommentLine) => (
       <Text key={l.key} color={l.color} bold={l.bold} inverse={l.inverse}>
-        {truncate(l.text, width)}
+        {l.prefix}
+        {renderMarkupInline(truncateMarkup(l.body, Math.max(3, width - l.prefix.length)), { color: l.color, bold: l.bold })}
       </Text>
     );
-    const field = (prefix: string, body: string, color: string | undefined, key: string) => {
-      if (!wrapOn) {
-        return (
-          <Text key={key} color={color}>
-            {prefix}
-            {truncate(body, Math.max(10, width - prefix.length - 2))}
-          </Text>
-        );
-      }
-      const indent = ' '.repeat(prefix.length);
-      return wrapText(body, Math.max(10, width - prefix.length - 2)).map((line, i) => (
-        <Text key={`${key}-${i}`} color={color}>
-          {i === 0 ? prefix : indent}
-          {line}
-        </Text>
-      ));
-    };
+    const field = (prefix: string, body: string, color: string | undefined, key: string, markup = true) =>
+      renderField(prefix, body, color, Math.max(10, width - prefix.length - 2), Math.max(10, width - prefix.length - 2), key, markup);
     // Manual slice, not truncate(): its 10-cell floor would push the heading
     // past a narrow preview pane when the case id is long.
     const titleBudget = width - (`${STATUS_SHAPES[derived]} [${STATUS_LABELS[derived]}]`.length + 1 + currentCase.caseId.length + 3);
     const shownTitle =
-      currentCase.titleSnapshot.length <= titleBudget
-        ? currentCase.titleSnapshot
-        : `${currentCase.titleSnapshot.slice(0, Math.max(0, titleBudget - 3))}...`;
+      markupPlainText(currentCase.titleSnapshot).length <= titleBudget
+        ? parseMarkup(currentCase.titleSnapshot)
+        : truncateMarkup(currentCase.titleSnapshot, Math.max(3, titleBudget));
     return (
       <Box flexDirection="column">
         <Text bold color={theme.heading}>
           <StatusTag status={derived} theme={theme} /> {currentCase.caseId} -{' '}
-          {shownTitle}
+          {renderMarkupInline(shownTitle, { color: theme.heading, bold: true })}
         </Text>
         <Text color={theme.muted}>
           Suite: {currentCase.suite}
@@ -1877,22 +1950,25 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
           const status = stepExec?.status ?? 'pending';
           const selected = idx === stepIdx && casePreIdx === null;
           const actionPrefix = `${step.id}: `;
-          const actionLines = wrapOn ? wrapText(step.action, Math.max(10, width - 18)) : [truncate(step.action, Math.max(10, width - 18))];
+          const actionColor = selected ? theme.selection : theme.foreground;
+          const actionLines = wrapOn
+            ? wrapMarkup(step.action, Math.max(10, width - 18))
+            : [truncateMarkup(step.action, Math.max(10, width - 18))];
           return (
             <Box key={step.id} flexDirection="column" marginTop={i > 0 ? gap : 0}>
-              <Text bold={selected} color={selected ? theme.selection : theme.foreground}>
+              <Text bold={selected} color={actionColor}>
                 {selected ? '> ' : '  '}
                 <StatusTag status={status} theme={theme} /> {actionPrefix}
-                {actionLines[0]}
+                {renderMarkupInline(actionLines[0] ?? [], { bold: selected, color: actionColor })}
               </Text>
               {actionLines.slice(1).map((line, li) => (
-                <Text key={`action-cont-${li}`} bold={selected} color={selected ? theme.selection : theme.foreground}>
+                <Text key={`action-cont-${li}`} bold={selected} color={actionColor}>
                   {' '.repeat(11 + actionPrefix.length)}
-                  {line}
+                  {renderMarkupInline(line, { bold: selected, color: actionColor })}
                 </Text>
               ))}
               {step.expected ? field('      expected: ', step.expected, theme.muted, 'expected') : null}
-              {step.command ? field('      command: ', step.command, theme.command, 'command') : null}
+              {step.command ? field('      command: ', step.command, theme.command, 'command', false) : null}
               {stepExec?.note ? field('      note: ', stepExec.note, theme.muted, 'note') : null}
               {stepExec?.timing ? <Text color={theme.muted}>{'      '}time: {timingSummary(stepExec.timing)}</Text> : null}
               {stepExec?.commandRun ? (
@@ -1919,14 +1995,16 @@ export function App({ manager: initialManager, initialRunId, initialTheme, regis
         <Box flexDirection="column" marginTop={gap}>
         {execution?.note ? (
           wrapOn ? (
-            wrapText(execution.note, Math.max(10, width - 12)).map((line, i) => (
+            wrapMarkup(execution.note, Math.max(10, width - 12)).map((spans, i) => (
               <Text key={`case-note-${i}`} color={theme.foreground}>
                 {i === 0 ? 'Case note: ' : '           '}
-                {line}
+                {renderMarkupInline(spans, { color: theme.foreground })}
               </Text>
             ))
           ) : (
-            <Text color={theme.foreground}>Case note: {truncate(execution.note, width - 12)}</Text>
+            <Text color={theme.foreground}>
+              Case note: {renderMarkupInline(truncateMarkup(execution.note, width - 12), { color: theme.foreground })}
+            </Text>
           )
         ) : null}
         {commentLines.map(renderCommentLine)}

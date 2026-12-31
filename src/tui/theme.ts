@@ -1,3 +1,4 @@
+import type { MarkColor } from '../core/markup.js';
 import type { RunStatus, Status, TuiThemeName } from '../core/types.js';
 
 export const TUI_THEME_NAMES: readonly TuiThemeName[] = [
@@ -35,6 +36,25 @@ export interface TuiTheme {
   warning: string;
   error: string;
   status: Record<Status, string>;
+}
+
+/**
+ * Highlight palette for markup. Each entry paints its own background and
+ * foreground so readability does not depend on the active TUI theme; the
+ * default highlight borrows the theme's selection/background pair.
+ */
+export const MARK_STYLES: Record<MarkColor, { background: string; foreground: string }> = {
+  yellow: { background: '#f2d64b', foreground: '#1a1a1a' },
+  red: { background: '#f28b82', foreground: '#1a1a1a' },
+  green: { background: '#a8d985', foreground: '#1a1a1a' },
+  blue: { background: '#9ecbff', foreground: '#1a1a1a' },
+  cyan: { background: '#9be7e7', foreground: '#1a1a1a' },
+  magenta: { background: '#f0a6f5', foreground: '#1a1a1a' },
+};
+
+export function markStyle(theme: TuiTheme, mark: MarkColor | 'default'): { background: string; foreground: string } {
+  if (mark === 'default') return { background: theme.selection, foreground: theme.background ?? '#000000' };
+  return MARK_STYLES[mark];
 }
 
 const DARK_STATUSES: Record<Status, string> = {
