@@ -297,7 +297,7 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
   .actionbar{flex-wrap:nowrap;gap:6px}
   .actionbar .btn{flex:1 1 0;min-width:0;padding:6px 4px}
   .actionbar .tone-ico{display:none}
-  /* Step footer: the marks on one row, the note with Comment/Ask under it. */
+  /* Step footer: the note with Comment/Ask on one row, the marks under it. */
   .step-foot{flex-direction:column;align-items:stretch;padding:8px 10px}
   .foot-mark,.foot-note{display:flex;align-items:center;gap:6px}
   .foot-mark .seg{flex:1}
@@ -727,11 +727,12 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border-strong)
       seg += '<button type="button" class="tone-' + s + '" data-action="step-mark" data-id="' + esc(step.id) + '" data-status="' + s + '" aria-pressed="' + (st === s) + '">' + VERB[s] + '</button>';
     });
     seg += '</div>';
-    var foot = '<div class="step-foot"><div class="foot-mark">' + seg
-      + (st !== 'pending' ? '<button type="button" class="btn btn-ghost btn-sm" data-action="step-mark" data-id="' + esc(step.id) + '" data-status="pending">Reset</button>' : '')
-      + '</div><div class="foot-note"><input type="text" data-keep="note:' + esc(state.run.id + ':' + snap.caseId + ':' + step.id) + '" placeholder="Note (optional, saved with the mark)" aria-label="Note for step ' + esc(step.id) + '">'
+    var foot = '<div class="step-foot"><div class="foot-note"><input type="text" data-keep="note:' + esc(state.run.id + ':' + snap.caseId + ':' + step.id) + '" placeholder="Note (optional, saved with the mark)" aria-label="Note for step ' + esc(step.id) + '">'
       + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="comment" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Comment</button>'
-      + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="question" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Ask</button></div></div>';
+      + '<button type="button" class="btn btn-ghost btn-sm" data-action="comment-add" data-kind="question" data-case="' + esc(snap.caseId) + '" data-step="' + esc(step.id) + '">Ask</button>'
+      + '</div><div class="foot-mark">' + seg
+      + (st !== 'pending' ? '<button type="button" class="btn btn-ghost btn-sm" data-action="step-mark" data-id="' + esc(step.id) + '" data-status="pending">Reset</button>' : '')
+      + '</div></div>';
     var all = state.run.comments || [];
     var threads = all.filter(function (c) { return !c.replyTo && c.caseId === snap.caseId && c.stepId === step.id; }).reverse();
     var talk = threads.length ? '<div class="step-comments"><div class="threads">' + threads.map(function (c) { return threadHtml(c, all, snap.caseId, true); }).join('') + '</div></div>' : '';
