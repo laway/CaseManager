@@ -8,6 +8,8 @@
 
 ![CaseManager TUI - test runs list](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-runs.png)
 
+![CaseManager web UI - test runs list with status, progress and issue counts](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-runs.png)
+
 ## The idea
 
 Test documentation usually lives somewhere else: a wiki nobody updates, a spreadsheet, or a test-management tool with its own login and database. Meanwhile the code it describes changes every day.
@@ -59,7 +61,9 @@ The same core powers four front-ends - a full-screen TUI, a web UI, a scriptable
 
 - **Web UI** - `casemanager web` serves the TUI's operations in the browser (default `http://127.0.0.1:3000`, loopback only unless `--host` says otherwise): browse runs and cases, create and duplicate runs, mark steps and cases with notes, tick preconditions, and run command steps behind a confirmation dialog that shows the exact command. A sidebar leads to runs and cases; a run opens as a case list beside the selected case, and each page has its own URL, so the browser's back button works. It has its own light and dark appearance (Auto follows the system), keeps what you are typing when it reloads live after the JSON files change, and works on a phone-width screen. Built on `node:http` alone - no new dependency.
 
-  ![CaseManager web UI - run setup preconditions and cases](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-ui.png)
+  ![CaseManager web UI - run overview with setup preconditions, results and the case list](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-ui.png)
+
+  ![CaseManager web UI - case detail with precondition checklist, passed steps and a captured command run](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-case-detail.png)
 
 - **CLI for scripts and CI** - every operation is a command with `--json` output; `execute` exits with code 2 when a step command fails, so pipelines can gate on results without parsing output. `casemanager watch <runId>` blocks until a run completes (however it was marked) and prints its summary as JSON (exit 2 on `--timeout`) - handy for scripts and background agents waiting on a human-driven run.
 - **MCP server for agents** - `casemanager-mcp` exposes 22 tools and a run-completed notification, and starts without `--project`. See [MCP tools](#mcp-tools).
@@ -74,6 +78,8 @@ The same core powers four front-ends - a full-screen TUI, a web UI, a scriptable
 A run is a conversation as well as a checklist. Comments, questions and issues live inside the run's JSON file, so a person and an agent can talk about a result right where it was recorded - and the thread is committed with the evidence.
 
 ![CaseManager TUI - case detail with a failed step, its issue, a question answered by the agent and a new comment](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/tui-comments.png)
+
+![CaseManager web UI - case detail with a failed step, its issue, a question answered by the agent and a comment on a step](https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-comments.png)
 
 **What can be stored**
 

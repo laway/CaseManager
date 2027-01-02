@@ -252,8 +252,13 @@ precondition demo ran
             <figure class="window">
               <div class="window-bar"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><b>127.0.0.1:3000</b></div>
               <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-ui.png"
-                   alt="CaseManager web UI - run setup preconditions and cases" width="900" height="506" loading="lazy">
-              <figcaption><code>casemanager web</code>: run setup preconditions and cases in the browser, loopback only by default.</figcaption>
+                   alt="CaseManager web UI - run overview with setup preconditions, results and the case list" width="1280" height="800" loading="lazy">
+              <figcaption><code>casemanager web</code>: run overview with setup preconditions, results and the case list, loopback only by default.</figcaption>
+            </figure>
+            <figure class="window still">
+              <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-case-detail.png"
+                   alt="CaseManager web UI - case detail with precondition checklist, passed steps and a captured command run" width="1280" height="1020" loading="lazy">
+              <figcaption>Case detail: precondition checklist, step marks and captured command output, with a note field saved with each mark.</figcaption>
             </figure>
           </div>
         </div>
@@ -342,6 +347,18 @@ precondition demo ran
           <p class="eyebrow">Talk about a result where it was recorded</p>
           <h2 id="comments">Comments and live agent sessions</h2>
         </div>
+        <div class="shot-pair">
+          <figure class="window still">
+            <img src="tui-comments.png"
+                 alt="CaseManager TUI - case detail with a failed step, its issue, a question answered by the agent and a new comment" width="1030" height="440" loading="lazy">
+            <figcaption><strong>TUI</strong> A failed step opens an issue; the agent's reply sits under the question it answers.</figcaption>
+          </figure>
+          <figure class="window still">
+            <img src="https://raw.githubusercontent.com/laway/CaseManager/main/docs/images/web-comments.png"
+                 alt="CaseManager web UI - case detail with a failed step, its issue, a question answered by the agent and a comment on a step" width="1280" height="800" loading="lazy">
+            <figcaption><strong>Web UI</strong> The same threads in the browser: failed step, issue, answered question and a step comment.</figcaption>
+          </figure>
+        </div>
         <div class="two-col">
           <div>
             <p>Comments, questions and issues live inside the run's JSON file, so
@@ -358,11 +375,6 @@ precondition demo ran
               <code>casemanager handoff</code> or <code>get_run_handoff</code>.</p>
           </div>
           <div>
-            <figure class="window still">
-              <img src="tui-comments.png"
-                   alt="CaseManager TUI - case detail with a failed step, its issue, a question answered by the agent and a new comment" width="1030" height="440" loading="lazy">
-              <figcaption>A failed step opens an issue; the agent's reply sits under the question it answers.</figcaption>
-            </figure>
             <div class="term" data-copy-from="code">
               <div class="term-title"><span>agent session</span></div>
               <pre><code>casemanager listen $RUN

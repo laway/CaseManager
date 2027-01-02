@@ -954,6 +954,23 @@ figure {
   max-width: 44rem;
 }
 
+.shot-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+  align-items: start;
+  margin-bottom: 2.5rem;
+}
+
+.shot-pair .window.still {
+  max-width: none;
+}
+
+.shot-pair figcaption strong {
+  color: var(--text);
+  margin-right: 0.35rem;
+}
+
 .after-tabs {
   margin: 1.75rem 0 0;
   color: var(--muted);
@@ -1209,7 +1226,8 @@ footer .brand-mark {
   .hero-grid,
   .two-col,
   .faq-wrap,
-  .json-pair {
+  .json-pair,
+  .shot-pair {
     grid-template-columns: minmax(0, 1fr);
     gap: 2.5rem;
   }
